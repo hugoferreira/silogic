@@ -542,10 +542,11 @@ impl Recording {
 
     pub(super) fn visit_blocks(
         &self,
+        range: Range<usize>,
         mut visit: impl FnMut(usize, &Samples, &Summaries<BLOCK>) -> io::Result<()>,
     ) -> io::Result<()> {
         let per_block = chunk_samples(self.source.width);
-        for index in 0..self.source.blocks.len() {
+        for index in range.start / per_block..range.end.div_ceil(per_block) {
             let mut cache = self.cached();
             match self.block(&mut cache, index) {
                 Some(block) => visit(index * per_block, &block.samples, &block.summaries)?,

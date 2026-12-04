@@ -11,6 +11,7 @@ use eframe::egui::{Context, Label, RichText, Ui};
 use silogic_controls::theme::MUTED;
 use std::{
     io::{BufWriter, Write},
+    ops::Range,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -399,16 +400,21 @@ impl App {
         }
     }
 
-    pub(super) fn export_vcd(&mut self, ctx: &Context) {
+    pub(super) fn export_vcd(&mut self, ctx: &Context, range: Range<usize>) {
+        let suffix = if range.len() == self.capture.len() {
+            ""
+        } else {
+            "-selection"
+        };
         let Some(path) = rfd::FileDialog::new()
-            .set_file_name(format!("{}.vcd", self.capture.title))
+            .set_file_name(format!("{}{suffix}.vcd", self.capture.title))
             .add_filter("Value change dump", &["vcd"])
             .save_file()
         else {
             return;
         };
         let capture = self.capture.clone();
-        let progress = Arc::new(capture::vcd::ExportProgress::new(capture.len()));
+        let progress = Arc::new(capture::vcd::ExportProgress::new(range.len()));
         self.exporting_vcd = Some(progress.clone());
         let aliases = self.nav.layout.aliases.clone();
         self.report("Exporting VCD waveform…", false);
@@ -419,7 +425,7 @@ impl App {
                     .background_reader()
                     .map_err(|error| error.to_string())?;
                 let mut writer = BufWriter::with_capacity(64 * 1024, file);
-                capture::vcd::write(&capture, &aliases, &mut writer, Some(&progress))
+                capture::vcd::write(&capture, range, &aliases, &mut writer, Some(&progress))
                     .and_then(|()| writer.flush())
                     .and_then(|()| {
                         if progress.cancelled() {

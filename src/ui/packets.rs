@@ -133,12 +133,7 @@ impl App {
                 Scope::Search { text, .. } => format!("Full search for {text:?}"),
             };
             ui.label(RichText::new(label).color(MUTED));
-            let selected = self
-                .nav
-                .a
-                .zip(self.nav.b)
-                .filter(|(a, b)| a != b)
-                .map(|(a, b)| a.min(b)..a.max(b));
+            let selected = self.nav.marker_range();
             let visible = self.nav.view.first.floor() as usize
                 ..((self.nav.view.first + self.nav.view.span).ceil() as usize)
                     .min(self.capture.len());

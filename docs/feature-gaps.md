@@ -53,9 +53,9 @@ Full HDL trace viewing is a separate milestone. To import VCD or FST faithfully,
 
 ### 1. Raw VCD export
 
-Use **File → Export waveform as VCD**. Export runs in the background, walks changes in the packed or indexed capture, and replaces the destination after a successful write. It uses the coarsest VCD time unit that represents the sample period exactly, with rounding to the nearest picosecond when necessary. Channel labels are made unique and VCD-compatible.
+Use **File → Export waveform as VCD** for the entire capture or **Export A–B as VCD** for the marked interval. Interval export starts at zero with the actual state at A and uses B as the exclusive endpoint. Export runs in the background, walks changes in the selected packed or indexed data, and replaces the destination after a successful write. It uses the coarsest VCD time unit that represents the sample period exactly, with rounding to the nearest picosecond when necessary. Channel labels are made unique and VCD-compatible.
 
-Simulated captures cover sparse inputs, simultaneous transitions, all three packed widths, indexed block boundaries, and corrupted blocks. GTKWave's VCD-to-FST and FST-to-VCD tools preserved the fixture's signals, timing, and final timestamp. The review added progress, cancellation from **File**, and a test that preserves an existing destination on cancellation. Exact timebases use integer multiplication per transition, and exports reject timelines beyond the 64-bit timestamp range. A direct PulseView round trip remains open.
+Simulated captures cover sparse inputs, simultaneous transitions, all three packed widths, indexed block boundaries, and corrupted blocks. GTKWave's VCD-to-FST and FST-to-VCD tools preserved the fixture's signals, timing, and final timestamp. The libsigrok 0.5.2 VCD importer also recovered the expected sample rate and all three two-channel samples from the A–B fixture. Export reports progress, preserves an existing destination on cancellation, and rejects timelines beyond the 64-bit timestamp range. [sigrok VCD format](https://sigrok.org/wiki/File_format%3AVcd)
 
 ### 2. Trigger marker and jump
 

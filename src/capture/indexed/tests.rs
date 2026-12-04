@@ -81,7 +81,7 @@ fn invalid_sample_payload_reports_corruption_when_visited() {
     file.write_all(&[42]).unwrap();
     let capture = capture::open(file.path()).unwrap();
     assert_eq!(capture.read_error(), None);
-    let error = capture::vcd::write(&capture, &[], io::sink(), None).unwrap_err();
+    let error = capture::vcd::write(&capture, 0..capture.len(), &[], io::sink(), None).unwrap_err();
     assert!(error.to_string().contains("checksum"));
     let _ = capture.mask(0);
     assert!(capture.read_error().unwrap().contains("checksum"));
@@ -113,8 +113,8 @@ fn vcd_matches_memory_and_indexed_captures_across_packed_blocks() {
         memory.retain_channels(mask).unwrap();
         let mut expected = Vec::new();
         let mut actual = Vec::new();
-        capture::vcd::write(&memory, &[], &mut expected, None).unwrap();
-        capture::vcd::write(&disk, &[], &mut actual, None).unwrap();
+        capture::vcd::write(&memory, 0..memory.len(), &[], &mut expected, None).unwrap();
+        capture::vcd::write(&disk, 0..disk.len(), &[], &mut actual, None).unwrap();
         assert_eq!(actual, expected);
         let actual = String::from_utf8(actual).unwrap();
         assert!(actual.starts_with("$timescale 1 ps $end\n"));
@@ -123,6 +123,13 @@ fn vcd_matches_memory_and_indexed_captures_across_packed_blocks() {
             actual.lines().filter(|line| line.starts_with('#')).count(),
             7
         );
+        let range = span - 1..span + 4;
+        let mut expected = Vec::new();
+        let mut actual = Vec::new();
+        capture::vcd::write(&memory, range.clone(), &[], &mut expected, None).unwrap();
+        capture::vcd::write(&disk, range, &[], &mut actual, None).unwrap();
+        assert_eq!(actual, expected);
+        assert!(String::from_utf8(actual).unwrap().ends_with("#208333\n"));
     }
 }
 

@@ -142,11 +142,7 @@ impl App {
                     });
                 });
                 settings_group(ui, "Measurements", |ui| {
-                    let range = self
-                        .nav
-                        .a
-                        .zip(self.nav.b)
-                        .and_then(|(a, b)| (a != b).then_some(a.min(b)..a.max(b)));
+                    let range = self.nav.marker_range();
                     let has_range = range.is_some();
                     if ui
                         .add_enabled(

@@ -210,6 +210,11 @@ impl Navigation {
         self.jump(sample, self.view.span.min(self.total as f64 / 16.0));
     }
 
+    pub fn marker_range(&self) -> Option<Range<usize>> {
+        let (a, b) = self.a.zip(self.b)?;
+        (a != b).then_some(a.min(b)..a.max(b))
+    }
+
     pub fn restore(&mut self, view: View, layout: Layout, markers: [Option<usize>; 2]) {
         if view.first.is_finite() && view.span.is_finite() {
             self.change(view.first, view.span, None);

@@ -193,21 +193,22 @@ impl Capture {
 
     fn visit_changes(
         &self,
+        range: Range<usize>,
         mut checkpoint: impl FnMut(usize) -> std::io::Result<()>,
         mut visit: impl FnMut(usize, u16) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
         let mut previous = None;
         let mut block = |base, samples: &Samples, summaries: &Summaries<BLOCK>| {
-            checkpoint(base)?;
-            let mut next_checkpoint = 16_384;
-            let mut first = 0;
+            let mut first = range.start.saturating_sub(base);
+            let end = (range.end - base).min(samples.len());
+            checkpoint(base + first)?;
+            let mut next_checkpoint = first.saturating_add(16_384);
             let mask = self.enabled_channels;
-            while first < samples.len() {
+            while first < end {
                 let sample = match previous {
                     None => first,
                     Some(value) => {
-                        let Some(sample) =
-                            summaries.find_change(samples, first, samples.len(), mask, value)
+                        let Some(sample) = summaries.find_change(samples, first, end, mask, value)
                         else {
                             break;
                         };
@@ -227,9 +228,9 @@ impl Capture {
         };
         match &self.data {
             Data::Memory { samples, summaries } => block(0, samples, summaries),
-            Data::Disk(recording) => recording.visit_blocks(block),
+            Data::Disk(recording) => recording.visit_blocks(range.clone(), block),
         }?;
-        checkpoint(self.len())
+        checkpoint(range.end)
     }
 
     pub fn overview_activity(&self, start: usize, end: usize) -> u16 {

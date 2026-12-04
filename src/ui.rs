@@ -370,16 +370,30 @@ impl App {
                             progress.cancel();
                             ui.close();
                         }
-                    } else if ui
-                        .add(
-                            Command::new("Export waveform as VCD…")
-                                .icon(Icon::Download)
-                                .appearance(Appearance::Quiet),
-                        )
-                        .clicked()
-                    {
-                        ui.close();
-                        self.export_vcd(&ctx);
+                    } else {
+                        if ui
+                            .add(
+                                Command::new("Export waveform as VCD…")
+                                    .icon(Icon::Download)
+                                    .appearance(Appearance::Quiet),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            self.export_vcd(&ctx, 0..self.capture.len());
+                        }
+                        if let Some(range) = self.nav.marker_range()
+                            && ui
+                                .add(
+                                    Command::new("Export A–B as VCD…")
+                                        .icon(Icon::Download)
+                                        .appearance(Appearance::Quiet),
+                                )
+                                .clicked()
+                        {
+                            ui.close();
+                            self.export_vcd(&ctx, range);
+                        }
                     }
                     ui.separator();
                     if ui

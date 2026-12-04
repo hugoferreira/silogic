@@ -1,5 +1,6 @@
 use super::{Capture, channel_indices};
 use std::io::{self, Write};
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 const PS_PER_SECOND: u64 = 1_000_000_000_000;
@@ -42,14 +43,15 @@ impl ExportProgress {
 
 pub fn write(
     capture: &Capture,
+    range: Range<usize>,
     aliases: &[String],
     mut output: impl Write,
     progress: Option<&ExportProgress>,
 ) -> io::Result<()> {
-    if capture.rate == 0 || capture.len() == 0 {
+    if capture.rate == 0 || range.is_empty() || range.end > capture.len() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Capture has no sample timeline",
+            "VCD export needs a nonempty range within the capture",
         ));
     }
     let units = [
@@ -72,7 +74,8 @@ pub fn write(
         .unwrap_or((PS_PER_SECOND, 1, "ps"));
     let rate = u128::from(capture.rate);
     let rounded = |sample: usize| (sample as u128 * u128::from(ticks) + rate / 2) / rate;
-    let end = u64::try_from(rounded(capture.len())).map_err(|_| {
+    let first = range.start;
+    let end = u64::try_from(rounded(range.len())).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "Capture duration exceeds the VCD timestamp range",
@@ -85,8 +88,9 @@ pub fn write(
         Some(step) => sample as u64 * step,
         None => rounded(sample) as u64,
     };
-    let checkpoint = |sample| progress.map_or(Ok(()), |progress| progress.checkpoint(sample));
-    checkpoint(0)?;
+    let checkpoint =
+        |sample| progress.map_or(Ok(()), |progress| progress.checkpoint(sample - first));
+    checkpoint(first)?;
     writeln!(
         output,
         "$timescale {magnitude} {unit} $end\n$scope module SiLogic $end"
@@ -122,7 +126,8 @@ pub fn write(
     }
     writeln!(output, "$upscope $end\n$enddefinitions $end")?;
     let mut previous = 0;
-    capture.visit_changes(checkpoint, |sample, state| {
+    capture.visit_changes(range, checkpoint, |sample, state| {
+        let sample = sample - first;
         writeln!(output, "#{}", timestamp(sample))?;
         let mut changed = if sample == 0 {
             writeln!(output, "$dumpvars")?;
@@ -163,7 +168,14 @@ mod tests {
         );
         capture.retain_channels(5).unwrap();
         let mut output = Vec::new();
-        write(&capture, &["Data in".into()], &mut output, None).unwrap();
+        write(
+            &capture,
+            0..capture.len(),
+            &["Data in".into()],
+            &mut output,
+            None,
+        )
+        .unwrap();
         assert_eq!(
             String::from_utf8(output).unwrap(),
             "$timescale 100 ns $end\n$scope module SiLogic $end\n\
@@ -193,6 +205,7 @@ mod tests {
         let result = crate::library::write_atomic(&path, |file| {
             let error = write(
                 &capture,
+                0..capture.len(),
                 &[],
                 CancelOnWrite(file, &progress),
                 Some(&progress),
@@ -204,5 +217,25 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"previous trace");
         assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn selection_starts_at_zero_with_the_state_at_a_and_excludes_b() {
+        let capture = Capture::new(
+            "Selection".into(),
+            10_000_000,
+            vec!["D0".into(), "D1".into()],
+            vec![0, 3, 2, 2, 1],
+        );
+        let mut output = Vec::new();
+        let progress = ExportProgress::new(3);
+        write(&capture, 1..4, &[], &mut output, Some(&progress)).unwrap();
+        assert_eq!(progress.percent(), 100);
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "$timescale 100 ns $end\n$scope module SiLogic $end\n\
+             $var wire 1 A D0 $end\n$var wire 1 B D1 $end\n\
+             $upscope $end\n$enddefinitions $end\n#0\n$dumpvars\n1A\n1B\n$end\n#1\n0A\n#3\n"
+        );
     }
 }
