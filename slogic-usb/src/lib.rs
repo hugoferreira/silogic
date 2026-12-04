@@ -8,6 +8,7 @@ mod protocol;
 mod samples;
 mod stream;
 pub use samples::{SampleSlice, SampleWidth, Samples};
+pub mod spi;
 
 use std::{
     fmt,
@@ -322,6 +323,7 @@ pub enum Condition {
         min: u64,
         max: Option<u64>,
     },
+    SpiWord(spi::WordMatch),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -398,6 +400,9 @@ impl Config {
                 return Err(Error::Invalid(
                     "Pulse widths must include at least one whole sample period.",
                 ));
+            }
+            if let Condition::SpiWord(word) = trigger.condition {
+                word.validate(trigger.pin, self.inputs)?;
             }
         }
         Ok(())

@@ -81,7 +81,7 @@ A simulated SPI stream with more than 100,000 words verifies the table limit, a 
 
 Trigger mode supports high and low pulse widths and an optional set of required levels on other enabled inputs. Widths are rounded inward to whole sample periods. A pulse triggers at its ending edge, where qualifying levels are checked. Enable **Hold through pulse** to require those levels throughout the pulse as well. A maximum of zero leaves the upper bound open.
 
-USB replay covers short, overlong, unqualified, and accepted pulses split across transfers, including the ordering of pre-trigger and post-trigger data. The basic trigger path keeps its existing packed buffer. Physical analyzer validation and protocol-result triggers remain open.
+USB replay covers short, overlong, unqualified, and accepted pulses split across transfers, including the ordering of pre-trigger and post-trigger data. **SPI word** triggers at the last sampling edge of a matching word, with configurable clock mode, bit order, and optional chip select. It uses the same clock-edge and bit-assembly logic as packet decoding. Replay covers a match split across buffers with pre-trigger history filling partway through the word. Physical validation with a driven SPI bus and triggers on UART or I²C results remain open.
 
 ### 6. Saved sessions, buses, and comparison
 

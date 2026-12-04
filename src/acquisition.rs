@@ -164,7 +164,12 @@ pub fn setup(ui: &mut Ui, settings: &mut Settings, link: LinkSpeed) {
 }
 
 fn trigger_setup(ui: &mut Ui, settings: &mut Settings) {
-    Property::settings("Trigger input")
+    let input_label = if settings.trigger == Trigger::SpiWord {
+        "SPI clock"
+    } else {
+        "Trigger input"
+    };
+    Property::settings(input_label)
         .placeholder("No input")
         .choice(
             ui,
@@ -187,9 +192,12 @@ fn trigger_setup(ui: &mut Ui, settings: &mut Settings) {
         Property::settings("Maximum width")
             .hover("Set to 0 for no maximum. A pulse triggers when it ends.")
             .count(ui, &mut settings.pulse.max_ns, 0..=MAX_WIDTH_NS, " ns");
-        if let Err(error) = settings.trigger_condition() {
-            ui.label(RichText::new(error).size(12.0).color(ERROR));
-        }
+    }
+    if settings.trigger == Trigger::SpiWord {
+        spi_trigger_setup(ui, settings);
+    }
+    if let Err(error) = settings.trigger_condition() {
+        ui.label(RichText::new(error).size(12.0).color(ERROR));
     }
     let inputs = settings.enabled_channels & !(1 << settings.trigger_pin.min(15));
     if inputs != 0 {
@@ -221,6 +229,46 @@ fn trigger_setup(ui: &mut Ui, settings: &mut Settings) {
         .hover("Percentage of the capture reserved for samples before the trigger")
         .count(ui, &mut settings.pretrigger_percent, 0..=100, "%");
     ui.add_space(6.0);
+}
+
+fn spi_trigger_setup(ui: &mut Ui, settings: &mut Settings) {
+    let inputs = settings.enabled_channels & !(1 << settings.trigger_pin.min(15));
+    let spi = &mut settings.spi_trigger;
+    Property::settings("SPI data")
+        .placeholder("Choose input")
+        .choice(
+            ui,
+            &mut spi.data_pin,
+            channel_indices(inputs).map(|pin| (pin, format!("D{pin}"))),
+        );
+    let select_inputs = channel_indices(inputs).filter(|&pin| pin != spi.data_pin);
+    Property::settings("Chip select").choice(
+        ui,
+        &mut spi.select_pin,
+        [(None, "None".into())]
+            .into_iter()
+            .chain(select_inputs.map(|pin| (Some(pin), format!("D{pin}")))),
+    );
+    Property::settings("SPI mode").choice(
+        ui,
+        &mut spi.mode,
+        [(0, "Mode 0"), (1, "Mode 1"), (2, "Mode 2"), (3, "Mode 3")],
+    );
+    Property::settings("Word size").count(ui, &mut spi.bits, 1..=32, " bits");
+    let max = u32::MAX >> (32 - spi.bits.clamp(1, 32));
+    let digits = usize::from(spi.bits.div_ceil(4));
+    Property::settings("Match value").number(ui, "Hexadecimal SPI word to match", |ui, _| {
+        ui.add(
+            DragValue::new(&mut spi.expected)
+                .range(0..=max)
+                .hexadecimal(digits, false, true)
+                .prefix("0x"),
+        )
+    });
+    Property::settings("LSB first").toggle(ui, &mut spi.lsb_first);
+    Property::settings("Active-high select")
+        .enabled(spi.select_pin.is_some())
+        .toggle(ui, &mut spi.select_high);
 }
 
 pub(crate) fn input_pattern(

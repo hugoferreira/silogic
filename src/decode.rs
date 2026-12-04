@@ -382,23 +382,22 @@ fn spi(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> b
     } else {
         0
     };
-    let rising = matches!(d.spi_mode, 0 | 3);
+    let clock = slogic_usb::spi::Clock::new(clk, cs, d.spi_mode, d.alternate);
     let (mut count, mut start, mut cursor) = (0, 0, 0);
     let mut data = [0u32; 2];
     let mut prev = c.mask(0);
     while !cancelled()
-        && let Some(at) = c.next_change(cursor, clk | cs)
+        && let Some(at) = c.next_change(cursor, clock.inputs())
     {
         cursor = at;
         let now = c.mask(at);
-        let changed = prev ^ now;
+        let edge = clock.edge(prev, now);
         prev = now;
-        if changed & cs != 0 {
+        if edge.reset {
             count = 0;
             data = [0; 2];
         }
-        let selected = cs == 0 || (now & cs != 0) == d.alternate;
-        if !selected || changed & clk == 0 || (now & clk != 0) != rising {
+        if !edge.sample {
             continue;
         }
         if count == 0 {
@@ -406,12 +405,7 @@ fn spi(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> b
         }
         for (word, pin) in data.iter_mut().zip(d.pins[1..3].iter().copied()) {
             if channel_enabled(c.enabled_channels, pin) {
-                let bit = u32::from(now & (1 << pin) != 0);
-                if d.lsb {
-                    *word |= bit << count;
-                } else {
-                    *word = (*word << 1) | bit;
-                }
+                *word = slogic_usb::spi::append_bit(*word, now & (1 << pin) != 0, count, d.lsb);
             }
         }
         count += 1;

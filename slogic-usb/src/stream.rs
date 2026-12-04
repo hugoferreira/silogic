@@ -149,6 +149,7 @@ struct Armed {
     oldest: usize,
     previous: Option<bool>,
     pulse_length: Option<u64>,
+    spi: Option<crate::spi::Matcher>,
 }
 
 impl Armed {
@@ -166,19 +167,35 @@ impl Armed {
             oldest: 0,
             previous: None,
             pulse_length: None,
+            spi: match trigger.condition {
+                Condition::SpiWord(setup) => Some(crate::spi::Matcher::new(trigger.pin, setup)),
+                _ => None,
+            },
         })
     }
 
     fn find_trigger(&mut self, incoming: SampleSlice<'_>) -> Option<usize> {
         let fill = (self.pretrigger - self.before.len()).min(incoming.len());
         if fill != 0 {
-            self.before.append(incoming.slice(0..fill));
+            let history = incoming.slice(0..fill);
+            self.before.append(history);
+            if let Some(spi) = &mut self.spi {
+                for sample in history.iter() {
+                    spi.push(sample);
+                }
+            }
             self.previous = Some(incoming.value(fill - 1) & self.pin_mask != 0);
         }
         let candidates = incoming.slice(fill..incoming.len());
         let qualified =
             |sample| sample & self.trigger.qualifier_mask == self.trigger.qualifier_value;
         let hit = match self.trigger.condition {
+            Condition::SpiWord(_) => {
+                let spi = self.spi.as_mut().expect("SPI trigger has a matcher");
+                candidates
+                    .iter()
+                    .position(|sample| spi.push(sample) && qualified(sample))
+            }
             Condition::Pulse {
                 high: polarity,
                 min,
@@ -211,8 +228,8 @@ impl Armed {
                     Condition::Either => previous.is_some_and(|value| value != high),
                     Condition::High => high,
                     Condition::Low => !high,
-                    Condition::Pulse { .. } => {
-                        unreachable!("pulse conditions use the pulse counter")
+                    Condition::Pulse { .. } | Condition::SpiWord(_) => {
+                        unreachable!("stateful trigger")
                     }
                 };
                 hit && qualified(sample)
@@ -248,6 +265,54 @@ impl Armed {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn spi_word_triggers_on_the_final_bit_even_when_history_fills_mid_word() {
+        let mut config = config(10);
+        config.inputs = 0b0111;
+        let setup = crate::spi::WordMatch {
+            data_pin: 1,
+            select_pin: Some(2),
+            mode: 0,
+            bits: 4,
+            lsb_first: false,
+            select_high: false,
+            expected: 0xA,
+        };
+        config.trigger = Some(Trigger::new(0, Condition::SpiWord(setup), 50));
+        assert!(setup.validate(0, config.inputs).is_ok());
+        assert!(setup.validate(1, config.inputs).is_err());
+        assert!(
+            crate::spi::WordMatch {
+                expected: 16,
+                ..setup
+            }
+            .validate(0, config.inputs)
+            .is_err()
+        );
+        let mut collector = Collector::new(config).unwrap();
+        for (index, values) in [
+            &[4, 7, 4, 2, 3][..],
+            &[0, 1, 2, 3, 0][..],
+            &[1, 4, 4, 4, 4][..],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let packed = Samples::from(values.to_vec());
+            collector
+                .receive_samples(packed.slice(0..packed.len()))
+                .unwrap();
+            assert_eq!(collector.waiting(), index < 2);
+        }
+        assert!(collector.complete());
+        let capture = collector.finish();
+        assert_eq!(capture.trigger_index, Some(5));
+        assert_eq!(
+            capture.samples.slice(0..10).iter().collect::<Vec<_>>(),
+            [0, 1, 2, 3, 0, 1, 4, 4, 4, 4]
+        );
+    }
 
     fn config(samples: usize) -> Config {
         Config {

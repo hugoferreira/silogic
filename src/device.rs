@@ -22,9 +22,10 @@ pub enum Trigger {
     Low,
     HighPulse,
     LowPulse,
+    SpiWord,
 }
 impl Trigger {
-    pub const CONDITIONS: [Self; 7] = [
+    pub const CONDITIONS: [Self; 8] = [
         Self::Rising,
         Self::Falling,
         Self::Either,
@@ -32,6 +33,7 @@ impl Trigger {
         Self::Low,
         Self::HighPulse,
         Self::LowPulse,
+        Self::SpiWord,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -43,21 +45,13 @@ impl Trigger {
             Self::Low => "Low level",
             Self::HighPulse => "High pulse width",
             Self::LowPulse => "Low pulse width",
+            Self::SpiWord => "SPI word",
         }
     }
     pub fn is_pulse(self) -> bool {
         matches!(self, Self::HighPulse | Self::LowPulse)
     }
     fn condition(self, rate: u64, pulse: PulseSettings) -> Result<Condition, String> {
-        let to_samples =
-            |ns| ((u128::from(ns) * u128::from(rate)) / 1000).min(u128::from(u64::MAX)) as u64;
-        let min = (u128::from(pulse.min_ns) * u128::from(rate))
-            .div_ceil(1000)
-            .clamp(1, u128::from(u64::MAX)) as u64;
-        let max = (pulse.max_ns != 0).then(|| to_samples(pulse.max_ns));
-        if self.is_pulse() && max.is_some_and(|max| max < min) {
-            return Err("No whole sample period fits these pulse width limits.".into());
-        }
         match self {
             Self::Off => Err("Choose a trigger condition.".into()),
             Self::Rising => Ok(Condition::Rising),
@@ -65,11 +59,20 @@ impl Trigger {
             Self::Either => Ok(Condition::Either),
             Self::High => Ok(Condition::High),
             Self::Low => Ok(Condition::Low),
-            Self::HighPulse | Self::LowPulse => Ok(Condition::Pulse {
-                high: self == Self::HighPulse,
-                min,
-                max,
-            }),
+            Self::HighPulse | Self::LowPulse => {
+                let width = capture::timing::pulse_bounds(
+                    rate.saturating_mul(1_000_000),
+                    pulse.min_ns,
+                    pulse.max_ns,
+                )
+                .ok_or("No whole sample period fits these pulse width limits.")?;
+                Ok(Condition::Pulse {
+                    high: self == Self::HighPulse,
+                    min: width.start,
+                    max: (pulse.max_ns != 0).then_some(width.end - 1),
+                })
+            }
+            Self::SpiWord => unreachable!("SPI uses settings and input validation"),
         }
     }
 }
@@ -79,6 +82,46 @@ impl Trigger {
 pub struct PulseSettings {
     pub min_ns: u64,
     pub max_ns: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpiTriggerSettings {
+    pub data_pin: usize,
+    pub select_pin: Option<usize>,
+    pub mode: u8,
+    pub bits: u8,
+    pub lsb_first: bool,
+    pub select_high: bool,
+    pub expected: u32,
+}
+
+impl Default for SpiTriggerSettings {
+    fn default() -> Self {
+        Self {
+            data_pin: 1,
+            select_pin: None,
+            mode: 0,
+            bits: 8,
+            lsb_first: false,
+            select_high: false,
+            expected: 0,
+        }
+    }
+}
+
+impl From<SpiTriggerSettings> for slogic_usb::spi::WordMatch {
+    fn from(settings: SpiTriggerSettings) -> Self {
+        Self {
+            data_pin: settings.data_pin,
+            select_pin: settings.select_pin,
+            mode: settings.mode,
+            bits: settings.bits,
+            lsb_first: settings.lsb_first,
+            select_high: settings.select_high,
+            expected: settings.expected,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +143,7 @@ pub struct Settings {
     pub trigger_pin: usize,
     pub pretrigger_percent: u8,
     pub pulse: PulseSettings,
+    pub spi_trigger: SpiTriggerSettings,
     pub qualifier_mask: u16,
     pub qualifier_value: u16,
     pub qualifier_during_pulse: bool,
@@ -121,6 +165,8 @@ struct SavedSettings {
     pretrigger_percent: u8,
     #[serde(default)]
     pulse: PulseSettings,
+    #[serde(default)]
+    spi_trigger: SpiTriggerSettings,
     #[serde(default)]
     qualifier_mask: u16,
     #[serde(default)]
@@ -159,6 +205,7 @@ impl From<SavedSettings> for Settings {
             trigger_pin: saved.trigger_pin,
             pretrigger_percent: saved.pretrigger_percent.min(100),
             pulse: saved.pulse,
+            spi_trigger: saved.spi_trigger,
             qualifier_mask: saved.qualifier_mask,
             qualifier_value: saved.qualifier_value,
             qualifier_during_pulse: saved.qualifier_during_pulse,
@@ -183,6 +230,7 @@ impl Default for Settings {
             trigger_pin: 0,
             pretrigger_percent: default_pretrigger(),
             pulse: PulseSettings::default(),
+            spi_trigger: SpiTriggerSettings::default(),
             qualifier_mask: 0,
             qualifier_value: 0,
             qualifier_during_pulse: false,
@@ -225,6 +273,15 @@ impl Settings {
         self.milliseconds = self.milliseconds.clamp(1, self.max_duration_ms().max(1));
         self.qualifier_mask &= self.enabled_channels & !(1 << self.trigger_pin.min(15));
         self.qualifier_value &= self.qualifier_mask;
+        if self.trigger == Trigger::SpiWord {
+            let signals = self.enabled_channels & !(1 << self.trigger_pin.min(15));
+            if !capture::channel_enabled(signals, self.spi_trigger.data_pin) {
+                self.spi_trigger.data_pin = signals.trailing_zeros() as usize;
+            }
+            self.spi_trigger.select_pin = self.spi_trigger.select_pin.filter(|&pin| {
+                pin != self.spi_trigger.data_pin && capture::channel_enabled(signals, pin)
+            });
+        }
     }
 
     fn capture_config(&self, link: LinkSpeed) -> Result<Config, String> {
@@ -255,6 +312,12 @@ impl Settings {
     }
 
     pub fn trigger_condition(&self) -> Result<Condition, String> {
+        if self.trigger == Trigger::SpiWord {
+            let word = slogic_usb::spi::WordMatch::from(self.spi_trigger);
+            word.validate(self.trigger_pin, self.enabled_channels)
+                .map_err(|err| err.to_string())?;
+            return Ok(Condition::SpiWord(word));
+        }
         self.trigger.condition(self.rate_mhz, self.pulse)
     }
 }

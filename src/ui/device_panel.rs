@@ -69,7 +69,7 @@ impl App {
         } else if !has_rate {
             start.tooltip("Connect the analyzer to a faster USB port")
         } else if !valid_trigger {
-            start.tooltip("Adjust the trigger pulse width limits")
+            start.tooltip("Check the trigger settings")
         } else {
             start
         };
