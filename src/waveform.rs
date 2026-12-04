@@ -81,6 +81,7 @@ pub struct Navigation {
     pub zero_at_trigger: bool,
     pub reveal_packet: bool,
     pub search_hit: Option<usize>,
+    pub search_end: Option<usize>,
     pub layout: Layout,
 }
 
@@ -104,6 +105,7 @@ impl Navigation {
             zero_at_trigger: false,
             reveal_packet: false,
             search_hit: None,
+            search_end: None,
             layout: Layout::default(),
         }
     }
@@ -714,6 +716,17 @@ pub fn draw(
         let radius = (6.0 * nav.view.span / f64::from(plot.width())).ceil() as usize;
         let nearest = pin.and_then(|pin| snap_edge(capture, sample, pin, radius));
         nav.mark(nearest.unwrap_or(sample));
+    }
+    if let Some((start, end)) = nav.search_hit.zip(nav.search_end) {
+        let left = to_x(start as f64).max(plot.left());
+        let right = to_x(end as f64).min(plot.right());
+        if left < right {
+            grid.rect_filled(
+                Rect::from_min_max(pos2(left, ruler.bottom()), pos2(right, trace.bottom())),
+                0,
+                PALETTE[1].gamma_multiply(0.16),
+            );
+        }
     }
     if let Some(sample) = nav.search_hit
         && (nav.view.first..=nav.view.first + nav.view.span).contains(&(sample as f64))

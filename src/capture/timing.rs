@@ -63,6 +63,53 @@ pub fn edge(
     }
 }
 
+pub fn pulse_bounds(rate_hz: u64, min_ns: u64, max_ns: u64) -> Option<Range<u64>> {
+    let units = 1_000_000_000;
+    let scaled = |ns| u128::from(ns) * u128::from(rate_hz);
+    let minimum = u64::try_from(scaled(min_ns).div_ceil(units).max(1)).ok()?;
+    let limit = if max_ns == 0 {
+        u64::MAX
+    } else {
+        u64::try_from(scaled(max_ns) / units)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1)
+    };
+    (minimum < limit).then_some(minimum..limit)
+}
+
+pub struct PulseSearch {
+    pub pin: usize,
+    pub high: bool,
+    pub width: Range<u64>,
+}
+
+pub fn pulse(
+    capture: &Capture,
+    query: &PulseSearch,
+    from: usize,
+    backwards: bool,
+    skip_match: bool,
+    cancelled: &impl Fn() -> bool,
+) -> Option<Range<usize>> {
+    let mask = 1 << query.pin;
+    let mut start = edge(capture, from, query.pin, backwards, skip_match, cancelled)?;
+    while !cancelled() {
+        let end = capture.next_change(start, mask);
+        if let Some(end) = end
+            && capture.bit(start, query.pin) == query.high
+            && query.width.contains(&((end - start) as u64))
+        {
+            return Some(start..end);
+        }
+        start = if backwards {
+            edge(capture, start, query.pin, true, true, cancelled)?
+        } else {
+            end?
+        };
+    }
+    None
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     pub samples: usize,
@@ -143,6 +190,35 @@ pub fn measure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pulse_search_skips_incomplete_pulses_and_respects_width_limits() {
+        let capture = Capture::new(
+            "pulse".into(),
+            100_000_000,
+            vec!["D0".into()],
+            vec![1, 1, 0, 1, 0, 1, 1, 0, 0, 1, 1, 1],
+        );
+        let width = pulse_bounds(capture.rate, 11, 29).unwrap();
+        assert_eq!(width, 2..3);
+        let query = PulseSearch {
+            pin: 0,
+            high: true,
+            width,
+        };
+        assert_eq!(
+            pulse(&capture, &query, 0, false, false, &|| false),
+            Some(5..7)
+        );
+        assert_eq!(pulse(&capture, &query, 5, false, true, &|| false), None);
+        assert_eq!(
+            pulse(&capture, &query, 12, true, false, &|| false),
+            Some(5..7)
+        );
+        assert_eq!(pulse(&capture, &query, 5, true, true, &|| false), None);
+        assert_eq!(pulse(&capture, &query, 0, false, false, &|| true), None);
+        assert_eq!(pulse_bounds(capture.rate, 11, 19), None);
+    }
 
     #[test]
     fn measures_a_clipped_window_and_searches_distinct_pattern_runs() {

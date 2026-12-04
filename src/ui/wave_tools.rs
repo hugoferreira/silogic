@@ -24,6 +24,9 @@ pub(super) struct Tools {
     pin: Option<usize>,
     mask: u16,
     value: u16,
+    pulse_high: bool,
+    pulse_min_ns: u64,
+    pulse_max_ns: u64,
     pending: Option<Arc<AtomicBool>>,
     result: Option<Outcome>,
 }
@@ -55,10 +58,14 @@ enum Query {
         pin: usize,
         range: Range<usize>,
     },
+    Pulse {
+        query: timing::PulseSearch,
+        backwards: bool,
+    },
 }
 
 enum Outcome {
-    Found(Option<usize>),
+    Found(Option<Range<usize>>),
     Measured(usize, Range<usize>, Stats),
     Empty,
 }
@@ -141,6 +148,47 @@ impl App {
                         }
                     });
                 });
+                ui.collapsing("Find pulse by width", |ui| {
+                    Property::settings("Level").choice(
+                        ui,
+                        &mut tools.pulse_high,
+                        [(false, "Low pulse"), (true, "High pulse")],
+                    );
+                    Property::settings("Minimum").count(
+                        ui,
+                        &mut tools.pulse_min_ns,
+                        0..=120_000_000_000,
+                        " ns",
+                    );
+                    Property::settings("Maximum")
+                        .hover("Use 0 for any maximum")
+                        .count(ui, &mut tools.pulse_max_ns, 0..=120_000_000_000, " ns");
+                    let bounds =
+                        timing::pulse_bounds(capture.rate, tools.pulse_min_ns, tools.pulse_max_ns);
+                    if let Some(width) = bounds {
+                        ui.horizontal(|ui| {
+                            for (backwards, label) in
+                                [(true, "Previous pulse"), (false, "Next pulse")]
+                            {
+                                if ui.add_enabled(!busy, Command::new(label)).clicked() {
+                                    query = Some(Query::Pulse {
+                                        query: timing::PulseSearch {
+                                            pin,
+                                            high: tools.pulse_high,
+                                            width: width.clone(),
+                                        },
+                                        backwards,
+                                    });
+                                }
+                            }
+                        });
+                    } else {
+                        ui.label(
+                            RichText::new("No whole sample width fits these limits.")
+                                .color(super::ERROR),
+                        );
+                    }
+                });
                 settings_group(ui, "Measurements", |ui| {
                     let range = self.nav.marker_range();
                     let has_range = range.is_some();
@@ -171,10 +219,17 @@ impl App {
                             tools.cancel();
                         }
                     });
-                } else if let Some(Outcome::Found(hit)) = tools.result {
-                    let label = hit.map_or_else(
+                } else if let Some(Outcome::Found(hit)) = &tools.result {
+                    let label = hit.as_ref().map_or_else(
                         || "No match in this direction".to_owned(),
-                        |at| format!("Match at {}", time(at, capture.rate)),
+                        |hit| {
+                            let when = waveform::duration(self.nav.time_at(capture, hit.start));
+                            if hit.is_empty() {
+                                format!("Match at {when}")
+                            } else {
+                                format!("{} pulse at {when}", time(hit.len(), capture.rate))
+                            }
+                        },
                     );
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(label).color(MUTED));
@@ -187,6 +242,7 @@ impl App {
                                 .clicked()
                         {
                             self.nav.search_hit = None;
+                            self.nav.search_end = None;
                             tools.result = None;
                         }
                     });
@@ -222,14 +278,20 @@ impl App {
                             let hit = timing::edge(
                                 &capture, from, pin, backwards, skip_match, &cancelled,
                             );
-                            Outcome::Found(hit)
+                            Outcome::Found(hit.map(|at| at..at))
                         }
                         Query::Pattern {
                             mask,
                             value,
                             backwards,
-                        } => Outcome::Found(timing::pattern(
-                            &capture, from, mask, value, backwards, skip_match, &cancelled,
+                        } => Outcome::Found(
+                            timing::pattern(
+                                &capture, from, mask, value, backwards, skip_match, &cancelled,
+                            )
+                            .map(|at| at..at),
+                        ),
+                        Query::Pulse { query, backwards } => Outcome::Found(timing::pulse(
+                            &capture, &query, from, backwards, skip_match, &cancelled,
                         )),
                         Query::Measure { pin, range } => {
                             timing::measure(&capture, range.clone(), pin, || {
@@ -256,10 +318,16 @@ impl App {
         self.wave_tools.pending = None;
         match completed.outcome {
             Ok(outcome) => {
-                if let Outcome::Found(Some(at)) = outcome {
-                    self.nav.search_hit = Some(at);
-                    self.nav
-                        .jump(at, self.nav.view.span.min(self.capture.len() as f64 / 16.0));
+                if let Outcome::Found(Some(hit)) = &outcome {
+                    self.nav.search_hit = Some(hit.start);
+                    self.nav.search_end = (!hit.is_empty()).then_some(hit.end);
+                    let span = self
+                        .nav
+                        .view
+                        .span
+                        .min(self.capture.len() as f64 / 16.0)
+                        .max(2.5 * hit.len() as f64);
+                    self.nav.jump(hit.start + hit.len() / 2, span);
                 }
                 self.wave_tools.result = Some(outcome);
             }

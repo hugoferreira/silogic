@@ -166,6 +166,19 @@ fn indexed_search_and_measurement_find_short_pulses_at_block_edges() {
     );
     assert_eq!(capture.previous_edge(span + 1, 1, 0), Some(span - 1));
     let stats = capture::timing::measure(&capture, span - 4..span + 9, 0, || false).unwrap();
+    let pulse = capture::timing::PulseSearch {
+        pin: 0,
+        high: true,
+        width: 3..4,
+    };
+    assert_eq!(
+        capture::timing::pulse(&capture, &pulse, 0, false, false, &|| false),
+        Some(span - 1..span + 2)
+    );
+    assert_eq!(
+        capture::timing::pulse(&capture, &pulse, capture.len(), true, false, &|| false),
+        Some(span - 1..span + 2)
+    );
     assert_eq!(stats.high_samples, 4);
     assert_eq!(stats.high_pulse, Some((1, 3)));
     assert_eq!(stats.low_pulse, Some((4, 4)));
