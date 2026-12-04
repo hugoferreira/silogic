@@ -732,11 +732,33 @@ impl App {
         ui.add_space(9.0);
         heading(ui, "Timing markers");
         ui.add_space(5.0);
+        if let Some(sample) = self.capture.trigger_sample {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(
+                        Command::new("Zero at trigger")
+                            .selected(self.nav.zero_at_trigger)
+                            .tooltip(
+                                "Use the trigger as time zero on the waveform and its markers",
+                            ),
+                    )
+                    .clicked()
+                {
+                    self.nav.zero_at_trigger = !self.nav.zero_at_trigger;
+                }
+                if ui
+                    .add(Command::new("Set A at trigger").appearance(Appearance::Quiet))
+                    .clicked()
+                {
+                    self.nav.a = Some(sample);
+                }
+            });
+        }
         if let Some(a) = self.nav.a {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("A").strong().color(ACCENT));
                 ui.label(
-                    RichText::new(waveform::duration(a as f64 / self.capture.rate as f64))
+                    RichText::new(waveform::duration(self.nav.time_at(&self.capture, a)))
                         .monospace(),
                 );
             });
@@ -744,7 +766,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("B").strong().color(ACCENT));
                     ui.label(
-                        RichText::new(waveform::duration(b as f64 / self.capture.rate as f64))
+                        RichText::new(waveform::duration(self.nav.time_at(&self.capture, b)))
                             .monospace(),
                     );
                 });

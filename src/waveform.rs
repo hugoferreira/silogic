@@ -78,6 +78,7 @@ pub struct Navigation {
     pub measuring: bool,
     pub a: Option<usize>,
     pub b: Option<usize>,
+    pub zero_at_trigger: bool,
     pub reveal_packet: bool,
     pub search_hit: Option<usize>,
     pub layout: Layout,
@@ -100,6 +101,7 @@ impl Navigation {
             measuring: false,
             a: None,
             b: None,
+            zero_at_trigger: false,
             reveal_packet: false,
             search_hit: None,
             layout: Layout::default(),
@@ -213,6 +215,20 @@ impl Navigation {
     pub fn marker_range(&self) -> Option<Range<usize>> {
         let (a, b) = self.a.zip(self.b)?;
         (a != b).then_some(a.min(b)..a.max(b))
+    }
+
+    pub fn time_origin(&self, capture: &Capture) -> usize {
+        if self.zero_at_trigger {
+            capture.trigger_sample.unwrap_or(0)
+        } else {
+            0
+        }
+    }
+
+    pub fn time_at(&self, capture: &Capture, sample: usize) -> f64 {
+        let origin = self.time_origin(capture);
+        let seconds = sample.abs_diff(origin) as f64 / capture.rate as f64;
+        if sample < origin { -seconds } else { seconds }
     }
 
     pub fn restore(&mut self, view: View, layout: Layout, markers: [Option<usize>; 2]) {
@@ -506,14 +522,15 @@ pub fn draw(
         );
     }
     let seconds = nav.view.span / capture.rate as f64;
-    let first_seconds = nav.view.first / capture.rate as f64;
+    let origin = nav.time_origin(capture) as f64;
+    let first_seconds = (nav.view.first - origin) / capture.rate as f64;
     let step = nice_step(seconds / (plot.width() / 95.0).max(2.0) as f64);
     let ticks = ((seconds / step).ceil() as usize + 2).min(60);
     let first_tick = (first_seconds / step).floor() * step;
     let grid = painter.with_clip_rect(plot);
     for i in 0..ticks {
         let stamp = first_tick + step * i as f64;
-        let x = to_x(stamp * capture.rate as f64);
+        let x = to_x(stamp * capture.rate as f64 + origin);
         if x < plot.left() - 0.2 || x > plot.right() {
             continue;
         }
@@ -778,7 +795,7 @@ pub fn draw(
     } else if let Some(pos) = hover_pos
         && !response.dragged()
     {
-        let label = duration(to_sample(pos.x) as f64 / capture.rate as f64);
+        let label = duration(nav.time_at(capture, to_sample(pos.x)));
         let x = pos.x.clamp(plot.left(), plot.right());
         grid.vline(
             x,
@@ -1344,6 +1361,7 @@ fn timestamp(value: f64, step: f64, span: f64) -> String {
     format!("{:.*} {unit}", digits, value * scale)
 }
 fn time_unit(seconds: f64) -> (f64, &'static str) {
+    let seconds = seconds.abs();
     if seconds >= 1.0 {
         (1.0, "s")
     } else if seconds >= 0.001 {
@@ -1598,6 +1616,26 @@ mod tests {
         assert_eq!((nav.view.first, nav.view.span), (1500.0, 100.0));
         nav.undo();
         assert_eq!(nav.view.first, 0.0);
+    }
+
+    #[test]
+    fn trigger_relative_time_uses_signed_distances_including_the_exclusive_end() {
+        let mut capture = Capture::new(
+            "Trigger".into(),
+            1_000_000,
+            vec!["D0".into()],
+            vec![0; 2000],
+        );
+        capture.trigger_sample = Some(1000);
+        let mut nav = Navigation::new(capture.len());
+        assert_eq!(duration(nav.time_at(&capture, 1000)), "1.000 ms");
+        nav.zero_at_trigger = true;
+        assert_eq!(duration(nav.time_at(&capture, 0)), "-1.000 ms");
+        assert_eq!(nav.time_at(&capture, 1000), 0.0);
+        assert_eq!(duration(nav.time_at(&capture, capture.len())), "1.000 ms");
+        capture.trigger_sample = Some(capture.len());
+        assert_eq!(nav.time_at(&capture, 1999), -0.000001);
+        assert_eq!(nav.time_at(&capture, capture.len()), 0.0);
     }
 
     #[test]

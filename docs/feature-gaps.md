@@ -59,7 +59,7 @@ Simulated captures cover sparse inputs, simultaneous transitions, all three pack
 
 ### 2. Trigger marker and jump
 
-Triggered captures show a marker in the waveform and overview. Click the overview marker, choose **Go to trigger** under Capture details, or press **J**. The jump zooms in from an overview and keeps closer zoom levels. `SILOGIC5` stores the trigger sample position with the existing packed payload. Earlier captures still open, and captures without trigger metadata keep their existing file format.
+Triggered captures show a marker in the waveform and overview. Click the overview marker, choose **Go to trigger** under Capture details, or press **J**. The jump zooms in from an overview and keeps closer zoom levels. **Zero at trigger** shows signed waveform and marker times, and **Set A at trigger** anchors a measurement or export at the exact trigger position. `SILOGIC5` stores the trigger sample position with the existing packed payload. Earlier captures still open, and captures without trigger metadata keep their existing file format.
 
 Replay tests cover the USB trigger index. Capture tests reopen raw and compressed data with a trigger at the beginning, inside the data, and at the end of a 100% pre-trigger capture. They also reject a corrupt index. Trigger configuration and multi-event triggering remain separate from the saved marker.
 
