@@ -87,6 +87,8 @@ pub struct App {
     layout_open: bool,
     comparison: Option<Box<analysis::Comparison>>,
     opening_comparison: bool,
+    show_live: bool,
+    live_drawing: waveform::LiveDrawing,
     close_after_recording: bool,
     status: String,
     error: bool,
@@ -156,6 +158,8 @@ impl App {
             layout_open: false,
             comparison: None,
             opening_comparison: false,
+            show_live: true,
+            live_drawing: waveform::LiveDrawing::default(),
             close_after_recording: false,
             status: "Example capture".into(),
             error: false,
@@ -472,6 +476,25 @@ impl App {
             .show(ui, |ui| {
                 heading(ui, "Waveform");
                 divider(ui);
+                if self.continuous_progress().is_some() {
+                    if ui
+                        .add(
+                            Command::new("Live preview")
+                                .icon(Icon::Pulse)
+                                .selected(self.show_live)
+                                .tooltip(
+                                    "Switch between the running recording and the previous capture",
+                                ),
+                        )
+                        .clicked()
+                    {
+                        self.show_live = !self.show_live;
+                    }
+                    if self.show_live {
+                        return;
+                    }
+                    divider(ui);
+                }
                 if ui
                     .add(Command::icon_only("Zoom out", Icon::ZoomOut))
                     .clicked()
@@ -1050,7 +1073,8 @@ impl App {
                     egui::pos2(side.left() - gap, bounds.bottom()),
                 );
                 let mut waveform = left;
-                let packets = self.packet_list.then(|| {
+                let live = self.show_live && self.continuous_progress().is_some();
+                let packets = (self.packet_list && !live).then(|| {
                     let table_height = (bounds.height() * 0.285).clamp(133.0, 217.0);
                     waveform.max.y -= table_height + gap;
                     egui::Rect::from_min_max(
@@ -1063,7 +1087,7 @@ impl App {
                     child(ui, inner, "waveform tools", |ui| self.waveform_toolbar(ui));
                 let mut canvas =
                     egui::Rect::from_min_max(egui::pos2(inner.left(), tools_bottom), inner.max);
-                if self.comparison.is_some() {
+                if self.comparison.is_some() && !live {
                     let mut reference = canvas;
                     if canvas.width() >= 850.0 {
                         let middle = canvas.center().x;
@@ -1079,6 +1103,13 @@ impl App {
                     });
                 }
                 child(ui, canvas, "wave", |ui| {
+                    if live {
+                        let preview = self
+                            .continuous_progress()
+                            .and_then(|progress| progress.preview());
+                        self.live_drawing.draw(ui, canvas, preview.as_ref());
+                        return;
+                    }
                     if let Some(index) = waveform::draw(
                         ui,
                         canvas,

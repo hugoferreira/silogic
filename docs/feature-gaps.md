@@ -88,3 +88,9 @@ USB replay covers short, overlong, unqualified, and accepted pulses split across
 Use **Inspect → Analysis layout** to rename and reorder channels, add a bus with its bit order and display radix, or place a named bookmark. **File → Save analysis session** packs the capture, layout, decoder mappings, A/B markers, and current zoom into one `.slsession` file. Indexed traces reopen directly from the session, and VCD export uses the configured channel aliases. **File → Compare with capture** opens a second waveform with independent navigation.
 
 A simulated indexed recording was reopened after deleting its original file and exported back to the same native bytes. A macOS render confirmed restored channel ordering, aliases, bus values, bookmarks, and timing markers. Linked comparison navigation and saving both captures into one comparison session remain open.
+
+### 7. Live waveform preview
+
+Continuous capture shows about a quarter second of recent signals. **Live preview** switches between the recording view and the previous capture. Shaded bands show activity inside a display bin. The disk writer reuses its existing waveform summaries, publishes at about 10 Hz, and keeps a bounded 512-bin window. The preview mesh is reused between updates.
+
+Replay tests checked short pulses, wraparound, a partial final block, and rendering at a narrow width. The connected SLogic16U3 at 5 MS/s showed 1,048,576 samples before Stop and saved 1,507,320 samples. A 4 GiB synthetic replay maintained a 400 MB/s feed and finalized in 12 ms after the last block. Live zoom, continuous decoding, and a sustained maximum-rate test on the physical analyzer remain open.

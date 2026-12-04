@@ -12,6 +12,9 @@ use eframe::egui::{
 
 use silogic_controls::theme::{LINE as BORDER, MUTED, PANE_RADIUS, TEXT, WARNING};
 
+mod live;
+pub use live::LiveDrawing;
+
 const NAVIGATION_DEBOUNCE: f64 = 0.3;
 const WHEEL_DELTA: f64 = 120.0;
 const WHEEL_BASE: f64 = 2.0;

@@ -16,6 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod preview;
+pub use preview::Preview;
+
 const BUFFERS: usize = 32 * 1024 * 1024 / CHUNK_BYTES;
 pub const USAGE_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -25,6 +28,7 @@ pub struct Progress {
     buffered_bytes: AtomicUsize,
     usb_bytes: AtomicUsize,
     writer: Mutex<WriterUsage>,
+    preview: Mutex<Option<Arc<Preview>>>,
 }
 
 pub struct Usage {
@@ -42,6 +46,7 @@ impl Progress {
             buffered_bytes: AtomicUsize::new(0),
             usb_bytes: AtomicUsize::new(0),
             writer: Mutex::new(WriterUsage::default()),
+            preview: Mutex::new(None),
         }
     }
 
@@ -55,6 +60,10 @@ impl Progress {
             buffered: self.buffered_bytes.load(Ordering::Relaxed),
             space: writer.space,
         }
+    }
+
+    pub fn preview(&self) -> Option<Arc<Preview>> {
+        self.preview.lock().unwrap().clone()
     }
 
     fn report(&self, usage: WriterUsage) {
@@ -152,11 +161,16 @@ fn pipe(
         let disk = scope.spawn(move || {
             let mut fault = None;
             let mut next_report = Instant::now() + USAGE_INTERVAL;
+            let mut live = preview::Rolling::new(progress.rate, writer.inputs());
             loop {
                 let remaining = next_report.saturating_duration_since(Instant::now());
                 match queued.recv_timeout(remaining) {
                     Ok(mut buffer) => {
-                        if let Err(error) = writer.push(&buffer.samples) {
+                        if let Err(error) =
+                            writer.push_with_summaries(&buffer.samples, |count, summary| {
+                                live.push(count, summary);
+                            })
+                        {
                             fault = Some(error);
                             break;
                         }
@@ -169,8 +183,14 @@ fn pipe(
                 let now = Instant::now();
                 if now >= next_report {
                     progress.report(writer.usage());
+                    if let Some(snapshot) = live.snapshot() {
+                        *progress.preview.lock().unwrap() = Some(Arc::new(snapshot));
+                    }
                     next_report = now + USAGE_INTERVAL;
                 }
+            }
+            if let Some(snapshot) = live.snapshot() {
+                *progress.preview.lock().unwrap() = Some(Arc::new(snapshot));
             }
             drop(queued);
             let result = writer.finish(was_interrupted.load(Ordering::Acquire), fault, |usage| {
@@ -354,6 +374,63 @@ mod tests {
         assert_eq!(reopened.mask(CHUNK_BYTES - 1), 0x25);
         assert_eq!(reopened.mask(CHUNK_BYTES), 1);
         assert_eq!(reopened.mask(CHUNK_BYTES + 2), 3);
+        let preview = progress.preview().unwrap();
+        assert_eq!(preview.end, reopened.len());
+        let last = preview.bins.last().unwrap();
+        assert_eq!(last.ever_high, 0x27);
+        assert_eq!(last.always_high, 0);
+    }
+
+    #[test]
+    #[ignore = "requires a connected SLogic16U3 and available USB interface"]
+    fn live_preview_records_on_connected_analyzer() {
+        let devices = super::super::scan().unwrap();
+        let device = devices.first().expect("Connect an SLogic16U3");
+        let mut settings = Settings {
+            enabled_channels: 0x000f,
+            mode: super::super::CaptureMode::Continuous,
+            ..Settings::default()
+        };
+        settings.rate_mhz = *settings.sample_rates(device.link_speed()).first().unwrap();
+        let stopped = AtomicBool::new(false);
+        let dir = tempfile::tempdir().unwrap();
+        let progress = Progress::new(settings.rate_mhz);
+        thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let preview = loop {
+                    if let Some(preview) = progress.preview() {
+                        break Some(preview);
+                    }
+                    if Instant::now() >= deadline {
+                        break None;
+                    }
+                    thread::sleep(Duration::from_millis(15));
+                };
+                stopped.store(true, Ordering::Relaxed);
+                preview
+            });
+            let recording = record(device, &settings, &stopped, &progress, dir.path(), |_| {});
+            let preview = reader
+                .join()
+                .unwrap()
+                .expect("Expected a preview before Stop");
+            let recording = recording.unwrap();
+            assert!(preview.end > preview.first);
+            assert_eq!(preview.inputs, 0x000f);
+            assert!(
+                recording.interruption.is_none(),
+                "{:?}",
+                recording.interruption
+            );
+            assert!(recording.capture.len() >= preview.end);
+            println!(
+                "{} MS/s · {} samples previewed · {} saved",
+                settings.rate_mhz,
+                preview.end - preview.first,
+                recording.capture.len()
+            );
+        });
     }
 
     #[test]

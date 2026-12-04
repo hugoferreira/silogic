@@ -14,7 +14,7 @@ pub(crate) use space::Space;
 
 pub(super) const MAGIC: [u8; 8] = *b"SILOGIC4";
 pub(crate) const CHUNK_BYTES: usize = 512 * 1024;
-const TILE: usize = 1024;
+pub(crate) const TILE: usize = 1024;
 const CACHE_BLOCKS: usize = 12;
 const HEADER_BYTES: u64 = 36;
 const COMPRESSED: u32 = 1 << 31;
@@ -91,7 +91,20 @@ impl Writer {
         })
     }
 
+    pub(crate) fn inputs(&self) -> u16 {
+        self.enabled
+    }
+
+    #[cfg(test)]
     pub(crate) fn push(&mut self, samples: &Samples) -> io::Result<()> {
+        self.push_with_summaries(samples, |_, _| {})
+    }
+
+    pub(crate) fn push_with_summaries(
+        &mut self,
+        samples: &Samples,
+        mut visit: impl FnMut(usize, Summary),
+    ) -> io::Result<()> {
         if self.finished_block
             || samples.is_empty()
             || samples.width() != self.width
@@ -117,9 +130,13 @@ impl Writer {
             .extend_from_slice(&(payload.len() as u32 | flag).to_le_bytes());
         self.entries
             .extend_from_slice(&crc32fast::hash(raw).to_le_bytes());
+        let mut remaining = samples.len();
         samples.for_each_block_summary::<TILE>(|(high, low)| {
             self.entries.extend_from_slice(&high.to_le_bytes());
             self.entries.extend_from_slice(&low.to_le_bytes());
+            let count = remaining.min(TILE);
+            remaining -= count;
+            visit(count, (high, low));
         });
         self.offset += payload.len() as u64;
         self.count = count;

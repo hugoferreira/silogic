@@ -180,6 +180,13 @@ impl App {
         }
     }
 
+    pub(super) fn continuous_progress(&self) -> Option<&continuous::Progress> {
+        match &self.capture_job {
+            CaptureJob::Recording { progress, .. } => progress.as_deref(),
+            _ => None,
+        }
+    }
+
     pub(super) fn recording_footer(&self, ui: &mut Ui) -> bool {
         let CaptureJob::Recording {
             cancel,
