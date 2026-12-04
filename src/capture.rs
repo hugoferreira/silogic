@@ -248,6 +248,12 @@ impl Capture {
     }
 
     pub fn save(&self, file: &mut File) -> Result<(), String> {
+        if self
+            .trigger_sample
+            .is_some_and(|sample| sample > self.len())
+        {
+            return Err("Trigger is outside the capture".into());
+        }
         let samples = match &self.data {
             Data::Memory { samples, .. } => samples,
             Data::Disk(recording) => {
@@ -272,12 +278,6 @@ impl Capture {
             writer.write_all(&self.enabled_channels.to_le_bytes())?;
             writer.write_all(&[format])?;
             if let Some(sample) = self.trigger_sample {
-                if sample > samples.len() {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "Trigger is outside the capture",
-                    ));
-                }
                 writer.write_all(&(sample as u64).to_le_bytes())?;
             }
             for name in &self.names {

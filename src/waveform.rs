@@ -254,6 +254,18 @@ pub fn draw(
     );
     let overview_response =
         ui.interact(overview, ui.id().with("overview"), Sense::click_and_drag());
+    let trigger_x = capture.trigger_sample.map(|sample| {
+        overview.left() + overview.width() * (sample as f64 / capture.len() as f64) as f32
+    });
+    let near_trigger = |pos: egui::Pos2| trigger_x.is_some_and(|x| (x - pos.x).abs() <= 5.0);
+    if overview_response.hover_pos().is_some_and(near_trigger)
+        && let Some(sample) = capture.trigger_sample
+    {
+        overview_response.clone().on_hover_text(format!(
+            "Trigger at {} · click to jump",
+            duration(sample as f64 / capture.rate as f64)
+        ));
+    }
     let (now, mods, scroll, scale, pinch) = ui.input(|input| {
         let mut scroll = egui::Vec2::ZERO;
         let mut scale = 1.0;
@@ -278,7 +290,14 @@ pub fn draw(
             input.zoom_delta(),
         )
     });
-    if (overview_response.dragged() || overview_response.clicked())
+    if overview_response.clicked()
+        && overview_response
+            .interact_pointer_pos()
+            .is_some_and(near_trigger)
+        && let Some(sample) = capture.trigger_sample
+    {
+        nav.jump_to_trigger(sample);
+    } else if (overview_response.dragged() || overview_response.clicked())
         && let Some(pos) = overview_response.interact_pointer_pos()
     {
         let center = ((pos.x - overview.left()) / overview.width()).clamp(0.0, 1.0) as f64
@@ -354,8 +373,7 @@ pub fn draw(
         pixels_per_point,
         &mut nav.drawing,
     );
-    if let Some(sample) = capture.trigger_sample {
-        let x = overview.left() + overview.width() * (sample as f64 / capture.len() as f64) as f32;
+    if let Some(x) = trigger_x {
         painter.vline(x, overview.y_range(), Stroke::new(1.0, WARNING));
     }
 
@@ -1527,5 +1545,60 @@ mod tests {
         assert_eq!((nav.view.first, nav.view.span), (1500.0, 100.0));
         nav.undo();
         assert_eq!(nav.view.first, 0.0);
+    }
+
+    #[test]
+    fn clicking_the_overview_trigger_jumps_from_fit_view() {
+        let mut capture = Capture::new(
+            "Trigger".into(),
+            10_000_000,
+            vec!["D0".into()],
+            vec![0; 1600],
+        );
+        capture.trigger_sample = Some(800);
+        let capture = Arc::new(capture);
+        let mut nav = Navigation::new(capture.len());
+        let ctx = egui::Context::default();
+        let bounds = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 400.0));
+        let cursor = pos2((133.0 + 787.0) * 0.5, 25.0);
+        for events in [
+            vec![egui::Event::PointerMoved(cursor)],
+            vec![egui::Event::PointerButton {
+                pos: cursor,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: cursor,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(bounds),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    draw(
+                        ui,
+                        bounds,
+                        &capture,
+                        &mut nav,
+                        Annotations {
+                            events: &[],
+                            selected: None,
+                            longest_event: 0,
+                            visible_protocols: &[],
+                        },
+                    );
+                },
+            );
+            output.textures_delta.clear();
+        }
+        assert_eq!((nav.view.first, nav.view.span), (750.0, 100.0));
     }
 }
