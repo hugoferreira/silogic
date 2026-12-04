@@ -1,7 +1,7 @@
 use super::{App, Message, protocol_color};
 use crate::{
-    decode::{Event, Protocol},
-    waveform,
+    decode::{self, Event, Protocol, Scope},
+    library, waveform,
 };
 use eframe::egui::{
     self, Context, FontId, Frame, Margin, RichText, ScrollArea, Stroke, TextEdit, Ui, vec2,
@@ -38,6 +38,141 @@ impl App {
         }
     }
 
+    fn export_all_packets(&mut self, ctx: &Context) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name("decoded-data.csv")
+            .add_filter("CSV", &["csv"])
+            .save_file()
+        else {
+            return;
+        };
+        let capture = self.capture.clone();
+        let decoders = self.decoders.clone();
+        let text = self.search.trim().to_lowercase();
+        let protocol = self.filter;
+        let scope = match &self.decode_scope {
+            Scope::Time(range) => Scope::Time(range.clone()),
+            _ => Scope::Search {
+                protocol,
+                text: text.clone(),
+            },
+        };
+        self.report("Exporting decoded packets…", false);
+        self.worker(ctx, move || {
+            let result = library::write_atomic(&path, |file| {
+                let capture = capture.background_reader().map_err(|err| err.to_string())?;
+                let mut output = BufWriter::new(file);
+                writeln!(output, "Start (s),End (s),Protocol,Value,Details,Decoder")
+                    .map_err(|err| err.to_string())?;
+                for (index, decoder) in decoders.iter().enumerate() {
+                    if protocol.is_some_and(|p| decoder.protocol != p) {
+                        continue;
+                    }
+                    let mut error = None;
+                    decode::visit(&capture, decoder, index, &scope, &|| false, |event| {
+                        if matches!(&scope, Scope::Time(_)) && !event.matches(protocol, &text) {
+                            return true;
+                        }
+                        if let Err(err) = write_row(&mut output, capture.rate, &event, true) {
+                            error = Some(err);
+                        }
+                        error.is_none()
+                    });
+                    if let Some(error) = error {
+                        return Err(error.to_string());
+                    }
+                    if let Some(error) = capture.read_error() {
+                        return Err(error);
+                    }
+                }
+                output.flush().map_err(|err| err.to_string())
+            });
+            Message::Saved(result.map(|()| "Decoded data exported".into()))
+        });
+    }
+
+    fn packet_actions(&mut self, ui: &mut Ui, ctx: &Context, compact: bool) {
+        let command = if compact {
+            Command::icon_only("Decode range and export", Icon::More)
+        } else {
+            Command::new("Decode range")
+                .trailing_icon(Icon::ChevronDown)
+                .appearance(Appearance::Quiet)
+        };
+        command.menu(ui, |ui| {
+            let label = match &self.decode_scope {
+                Scope::Full => "Showing the start of the capture".to_owned(),
+                Scope::Time(range) => format!(
+                    "{} – {}",
+                    waveform::duration(range.start as f64 / self.capture.rate as f64),
+                    waveform::duration(range.end as f64 / self.capture.rate as f64)
+                ),
+                Scope::Search { text, .. } => format!("Full search for {text:?}"),
+            };
+            ui.label(RichText::new(label).color(MUTED));
+            let selected = self
+                .nav
+                .a
+                .zip(self.nav.b)
+                .filter(|(a, b)| a != b)
+                .map(|(a, b)| a.min(b)..a.max(b));
+            let visible = self.nav.view.first.floor() as usize
+                ..((self.nav.view.first + self.nav.view.span).ceil() as usize)
+                    .min(self.capture.len());
+            let mut chosen = None;
+            for (label, scope) in [
+                ("Decode from start", Some(Scope::Full)),
+                ("Decode visible time", Some(Scope::Time(visible))),
+                ("Decode between A and B", selected.map(Scope::Time)),
+                (
+                    "Search entire capture",
+                    (!self.search.trim().is_empty() || self.filter.is_some()).then(|| {
+                        Scope::Search {
+                            protocol: self.filter,
+                            text: self.search.trim().to_lowercase(),
+                        }
+                    }),
+                ),
+            ] {
+                if ui
+                    .add_enabled(
+                        !self.decoders.is_empty() && scope.is_some(),
+                        Command::new(label),
+                    )
+                    .clicked()
+                {
+                    chosen = scope;
+                }
+            }
+            if let Some(scope) = chosen {
+                ui.close();
+                self.decode_scope = scope;
+                self.decode(ctx);
+            }
+            ui.separator();
+            if ui
+                .add_enabled(
+                    !self.filtered.is_empty(),
+                    Command::new("Export displayed rows…").icon(Icon::Download),
+                )
+                .clicked()
+            {
+                ui.close();
+                self.csv(ctx);
+            }
+            if ui
+                .add_enabled(
+                    !self.decoders.is_empty(),
+                    Command::new("Export all matches…").icon(Icon::Download),
+                )
+                .clicked()
+            {
+                ui.close();
+                self.export_all_packets(ctx);
+            }
+        });
+    }
+
     pub(super) fn packets(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         surface(SURFACE, Margin::same(0)).show(ui, |ui| {
@@ -72,16 +207,7 @@ impl App {
                                 });
                             }
                             analysis_toolbar::Section::Actions => {
-                                let export = if compact {
-                                    Command::icon_only("Export CSV", Icon::Download)
-                                } else {
-                                    Command::new("Export CSV")
-                                        .icon(Icon::Download)
-                                        .appearance(Appearance::Quiet)
-                                };
-                                if ui.add_enabled(!self.filtered.is_empty(), export).clicked() {
-                                    self.csv(&ctx);
-                                }
+                                self.packet_actions(ui, &ctx, compact);
                                 if ui
                                     .add(
                                         TextEdit::singleline(&mut self.search)
@@ -208,15 +334,28 @@ fn export(path: &Path, rate: u64, rows: &[Event]) -> std::io::Result<()> {
     let mut output = BufWriter::new(std::fs::File::create(path)?);
     writeln!(output, "Start (s),End (s),Protocol,Value,Details")?;
     for row in rows {
-        writeln!(
-            output,
-            "{:.12},{:.12},{},\"{}\",\"{}\"",
-            row.start as f64 / rate as f64,
-            row.end as f64 / rate as f64,
-            row.protocol.name(),
-            row.value.replace('"', "\"\""),
-            row.detail.replace('"', "\"\"")
-        )?;
+        write_row(&mut output, rate, row, false)?;
     }
     output.flush()
+}
+
+fn write_row(
+    mut output: impl Write,
+    rate: u64,
+    row: &Event,
+    include_decoder: bool,
+) -> std::io::Result<()> {
+    write!(
+        output,
+        "{:.12},{:.12},{},\"{}\",\"{}\"",
+        row.start as f64 / rate as f64,
+        row.end as f64 / rate as f64,
+        row.protocol.name(),
+        row.value.replace('"', "\"\""),
+        row.detail.replace('"', "\"\"")
+    )?;
+    if include_decoder {
+        write!(output, ",{}", row.decoder + 1)?;
+    }
+    writeln!(output)
 }

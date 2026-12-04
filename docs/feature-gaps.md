@@ -70,3 +70,9 @@ Open **Find and measure signals** in the waveform toolbar. Edge navigation works
 Search skips impossible regions using the waveform summaries and reads exact samples for candidate matches. Search and measurements use a background reader. Simulated tests cover reverse search, multi-input matching, clipped measurement ranges, and one-sample pulses around an indexed block boundary. Sequence and pulse-width predicates for waveform search remain open.
 
 The headless screen profile measured 0.440 ms p95 for the stationary decoded view, 0.491 ms for a decoded pan, and 0.382 ms for a dense 16-channel pan with the search window closed.
+
+### 4. Long-recording decode and export
+
+The packet toolbar decodes the visible time range or the A/B interval, and can search the entire capture using the packet text and protocol filter. Range decode walks the earlier signal context to preserve protocol framing and only formats events that overlap the range. The table retains its bounded display limit. **Export all matches** streams CSV beyond that limit in decoder order, with rows in time order within each decoder.
+
+A simulated SPI stream with more than 100,000 words verifies the table limit, a late time range, a unique match beyond the limit, and uncapped streaming. Resumable decoder checkpoints and time-order merging across decoders in the uncapped export remain open.

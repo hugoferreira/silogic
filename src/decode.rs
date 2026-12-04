@@ -1,5 +1,6 @@
 use crate::capture::{Capture, channel_enabled};
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 
 const RESULT_LIMIT: usize = 100_000;
 const UART_FIRST_DATA_BIT: f64 = 1.5;
@@ -116,13 +117,35 @@ pub struct Event {
     pub warning: bool,
 }
 
+impl Event {
+    pub fn matches(&self, protocol: Option<Protocol>, text: &str) -> bool {
+        protocol.is_none_or(|protocol| self.protocol == protocol)
+            && (text.is_empty()
+                || self.value.to_lowercase().contains(text)
+                || self.detail.to_lowercase().contains(text)
+                || self.protocol.name().to_lowercase().contains(text))
+    }
+}
+
+#[derive(Clone, Default)]
+pub enum Scope {
+    #[default]
+    Full,
+    Time(Range<usize>),
+    Search {
+        protocol: Option<Protocol>,
+        text: String,
+    },
+}
+
 pub fn run(capture: &Capture, decoders: &[Decoder]) -> (Vec<Event>, bool) {
-    run_cancellable(capture, decoders, || false)
+    run_cancellable(capture, decoders, &Scope::Full, || false)
 }
 
 pub fn run_cancellable(
     capture: &Capture,
     decoders: &[Decoder],
+    scope: &Scope,
     cancelled: impl Fn() -> bool,
 ) -> (Vec<Event>, bool) {
     let mut events = Vec::new();
@@ -131,37 +154,69 @@ pub fn run_cancellable(
         if cancelled() {
             break;
         }
-        if !config.enabled || !config.valid(capture.enabled_channels) {
-            continue;
-        }
-        let before = events.len();
-        let mut emit = |start, end, value, detail, warning| {
-            if events.len() - before >= RESULT_LIMIT {
+        let mut count = 0;
+        visit(capture, config, index, scope, &cancelled, |event| {
+            if count >= RESULT_LIMIT {
                 truncated = true;
                 return false;
             }
-            events.push(Event {
-                start,
-                end,
-                decoder: index,
-                protocol: config.protocol,
-                value,
-                detail,
-                warning,
-            });
+            count += 1;
+            events.push(event);
             true
-        };
-        match config.protocol {
-            Protocol::Uart => uart(capture, config, &mut emit, &cancelled),
-            Protocol::I2c => i2c(capture, config, &mut emit, &cancelled),
-            Protocol::Spi => spi(capture, config, &mut emit, &cancelled),
-        }
+        });
     }
     events.sort_by_key(|e| (e.start, e.decoder));
     (events, truncated)
 }
 
-type Emit<'a> = dyn FnMut(usize, usize, String, String, bool) -> bool + 'a;
+pub fn visit(
+    capture: &Capture,
+    config: &Decoder,
+    index: usize,
+    scope: &Scope,
+    cancelled: &impl Fn() -> bool,
+    mut visit: impl FnMut(Event) -> bool,
+) {
+    let (protocol, text) = match scope {
+        Scope::Search { protocol, text } => (*protocol, text.as_str()),
+        _ => (None, ""),
+    };
+    if !config.enabled
+        || !config.valid(capture.enabled_channels)
+        || protocol.is_some_and(|protocol| protocol != config.protocol)
+    {
+        return;
+    }
+    let mut emit = |start, end, describe: &dyn Fn() -> Description| {
+        if let Scope::Time(range) = scope {
+            if start >= range.end {
+                return false;
+            }
+            if end <= range.start {
+                return true;
+            }
+        }
+        let (value, detail, warning) = describe();
+        let event = Event {
+            start,
+            end,
+            decoder: index,
+            protocol: config.protocol,
+            value,
+            detail,
+            warning,
+        };
+        !event.matches(protocol, text) || visit(event)
+    };
+    match config.protocol {
+        Protocol::Uart => uart(capture, config, &mut emit, cancelled),
+        Protocol::I2c => i2c(capture, config, &mut emit, cancelled),
+        Protocol::Spi => spi(capture, config, &mut emit, cancelled),
+    }
+}
+
+type Description = (String, String, bool);
+type Emit<'a> = dyn FnMut(usize, usize, &dyn Fn() -> Description) -> bool + 'a;
 
 fn uart(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> bool) {
     let channel = d.pins[0];
@@ -201,20 +256,20 @@ fn uart(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> 
                 != u32::from(d.parity == Parity::Odd));
         let framing_error =
             (0..usize::from(d.stops)).any(|i| !read(sample((stop_start + i) as f64 + 0.5)));
-        let detail = match (framing_error, parity_error) {
-            (true, true) => "Framing and parity errors".into(),
-            (true, false) => "Framing error".into(),
-            (false, true) => "Parity error".into(),
-            _ if (32..=126).contains(&value) => format!("Data · '{}'", value as u8 as char),
-            _ => "Data".into(),
-        };
-        if !emit(
-            edge,
-            end.min(c.len()),
-            format!("0x{value:02X}"),
-            detail,
-            framing_error || parity_error,
-        ) {
+        if !emit(edge, end.min(c.len()), &|| {
+            let detail = match (framing_error, parity_error) {
+                (true, true) => "Framing and parity errors".into(),
+                (true, false) => "Framing error".into(),
+                (false, true) => "Parity error".into(),
+                _ if (32..=126).contains(&value) => format!("Data · '{}'", value as u8 as char),
+                _ => "Data".into(),
+            };
+            (
+                format!("0x{value:02X}"),
+                detail,
+                framing_error || parity_error,
+            )
+        }) {
             break;
         }
         cursor = end.saturating_sub(1).min(c.len() - 1);
@@ -238,13 +293,9 @@ fn i2c(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> b
         if changed & sda != 0 && changed & scl == 0 && now & scl != 0 {
             if now & sda == 0 {
                 let label = if active { "Repeated start" } else { "Start" };
-                if !emit(
-                    at,
-                    at + 1,
-                    label.into(),
-                    "SDA falls while SCL is high".into(),
-                    false,
-                ) {
+                if !emit(at, at + 1, &|| {
+                    (label.into(), "SDA falls while SCL is high".into(), false)
+                }) {
                     break;
                 }
                 active = true;
@@ -253,13 +304,9 @@ fn i2c(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> b
                 value = 0;
                 ten_bit_address = None;
             } else if active {
-                if !emit(
-                    at,
-                    at + 1,
-                    "Stop".into(),
-                    "SDA rises while SCL is high".into(),
-                    false,
-                ) {
+                if !emit(at, at + 1, &|| {
+                    ("Stop".into(), "SDA rises while SCL is high".into(), false)
+                }) {
                     break;
                 }
                 active = false;
@@ -274,32 +321,39 @@ fn i2c(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> b
                 continue;
             }
             let ack = if now & sda == 0 { "ACK" } else { "NACK" };
-            let (shown, detail) = if address {
+            let mut shown = u16::from(value);
+            let mut width = 2;
+            let mut direction = "";
+            let kind = if address {
                 address = false;
-                let direction = if value & 1 == 0 { "Write" } else { "Read" };
+                direction = if value & 1 == 0 {
+                    " · Write"
+                } else {
+                    " · Read"
+                };
                 if value & 0xF8 == 0xF0 {
                     if value & 1 == 0 {
                         ten_bit_address = Some(u16::from(value & 6) << 7);
                     }
-                    (
-                        format!("0x{value:02X}"),
-                        format!("10-bit address header · {direction} · {ack}"),
-                    )
+                    "10-bit address header"
                 } else {
-                    (
-                        format!("0x{:02X}", value >> 1),
-                        format!("Address · {direction} · {ack}"),
-                    )
+                    shown >>= 1;
+                    "Address"
                 }
             } else if let Some(high) = ten_bit_address.take() {
-                (
-                    format!("0x{:03X}", high | u16::from(value)),
-                    format!("10-bit address · {ack}"),
-                )
+                shown |= high;
+                width = 3;
+                "10-bit address"
             } else {
-                (format!("0x{value:02X}"), format!("Data · {ack}"))
+                "Data"
             };
-            if !emit(start, at + 1, shown, detail, false) {
+            if !emit(start, at + 1, &|| {
+                (
+                    format!("0x{shown:0width$X}"),
+                    format!("{kind}{direction} · {ack}"),
+                    false,
+                )
+            }) {
                 break;
             }
             count = 0;
@@ -349,17 +403,19 @@ fn spi(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> b
         }
         count += 1;
         if count == d.bits {
-            let width = usize::from(d.bits.div_ceil(4));
-            let text = |i: usize| format!("0x{:0width$X}", data[i]);
-            let (value, detail) = match (
-                channel_enabled(c.enabled_channels, d.pins[1]),
-                channel_enabled(c.enabled_channels, d.pins[2]),
-            ) {
-                (true, true) => (text(0), format!("MOSI · MISO {}", text(1))),
-                (true, false) => (text(0), "MOSI".into()),
-                _ => (text(1), "MISO".into()),
-            };
-            if !emit(start, at + 1, value, detail, false) {
+            if !emit(start, at + 1, &|| {
+                let width = usize::from(d.bits.div_ceil(4));
+                let text = |i: usize| format!("0x{:0width$X}", data[i]);
+                let (value, detail) = match (
+                    channel_enabled(c.enabled_channels, d.pins[1]),
+                    channel_enabled(c.enabled_channels, d.pins[2]),
+                ) {
+                    (true, true) => (text(0), format!("MOSI · MISO {}", text(1))),
+                    (true, false) => (text(0), "MOSI".into()),
+                    _ => (text(1), "MISO".into()),
+                };
+                (value, detail, false)
+            }) {
                 break;
             }
             data = [0; 2];
@@ -387,6 +443,48 @@ pub fn demo_decoders() -> Vec<Decoder> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_decode_finds_and_streams_packets_past_the_display_limit() {
+        let mut config = Decoder::new(Protocol::Spi);
+        config.bits = 1;
+        let mut samples = vec![0; (RESULT_LIMIT + 2) * 2];
+        for high in samples.iter_mut().skip(1).step_by(2) {
+            *high = 1;
+        }
+        let last_edge = samples.len() - 1;
+        samples[last_edge] |= 2;
+        let capture = Capture::new(
+            "long SPI".into(),
+            10_000_000,
+            vec!["CLK".into(), "MOSI".into()],
+            samples,
+        );
+        let configs = [config];
+        let (visible, truncated) = run(&capture, &configs);
+        assert!(truncated);
+        assert_eq!(visible.len(), RESULT_LIMIT);
+        let scope = Scope::Time(last_edge..last_edge + 1);
+        let (late, truncated) = run_cancellable(&capture, &configs, &scope, || false);
+        assert!(!truncated);
+        assert_eq!(late[0].start, last_edge);
+        assert_eq!(late[0].value, "0x1");
+        let search = Scope::Search {
+            protocol: Some(Protocol::Spi),
+            text: "0x1".into(),
+        };
+        let (found, truncated) = run_cancellable(&capture, &configs, &search, || false);
+        assert!(!truncated);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].start, last_edge);
+        let mut streamed = 0;
+        visit(&capture, &configs[0], 0, &Scope::Full, &|| false, |event| {
+            assert_eq!(event.start, streamed * 2 + 1);
+            streamed += 1;
+            true
+        });
+        assert_eq!(streamed, RESULT_LIMIT + 2);
+    }
 
     #[test]
     fn decoder_uses_physical_inputs_in_a_sparse_capture() {

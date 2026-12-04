@@ -319,6 +319,7 @@ impl App {
         };
         self.search.clear();
         self.filter = None;
+        self.decode_scope = decode::Scope::Full;
         self.report(status, false);
         self.decode(ctx);
     }

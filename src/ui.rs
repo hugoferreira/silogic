@@ -66,6 +66,7 @@ pub struct App {
     visible_protocols: Vec<Protocol>,
     decoder_edit: Option<(Option<usize>, Decoder)>,
     decoder_generation: Arc<AtomicU64>,
+    decode_scope: decode::Scope,
     decoding: bool,
     truncated: bool,
     filtered: Vec<usize>,
@@ -127,6 +128,7 @@ impl App {
             visible_protocols: Vec::new(),
             decoder_edit: None,
             decoder_generation: Arc::new(AtomicU64::new(0)),
+            decode_scope: decode::Scope::Full,
             decoding: false,
             truncated: false,
             filtered: Vec::new(),
@@ -196,14 +198,7 @@ impl App {
             .events
             .iter()
             .enumerate()
-            .filter_map(|(i, e)| {
-                (self.filter.is_none_or(|protocol| e.protocol == protocol)
-                    && (query.is_empty()
-                        || e.value.to_lowercase().contains(&query)
-                        || e.detail.to_lowercase().contains(&query)
-                        || e.protocol.name().to_lowercase().contains(&query)))
-                .then_some(i)
-            })
+            .filter_map(|(i, e)| e.matches(self.filter, &query).then_some(i))
             .collect();
     }
 
@@ -222,12 +217,13 @@ impl App {
         }
         let capture = self.capture.clone();
         let settings = self.decoders.clone();
+        let scope = self.decode_scope.clone();
         self.worker(ctx, move || {
             let result = capture
                 .background_reader()
                 .map_err(|error| error.to_string())
                 .and_then(|reader| {
-                    let decoded = decode::run_cancellable(&reader, &settings, || {
+                    let decoded = decode::run_cancellable(&reader, &settings, &scope, || {
                         generation.load(Ordering::Relaxed) != id
                     });
                     if let Some(error) = reader.read_error() {
@@ -958,7 +954,7 @@ impl App {
                     if !self.recording_footer(ui) {
                         let status = read_error.as_deref().unwrap_or_else(|| {
                             if self.truncated && !self.error && !self.capture_job.busy() {
-                                "Decoder output capped at 100,000 packets per decoder"
+                                "Packet view capped · use Decode range to inspect later traffic"
                             } else {
                                 &self.status
                             }
