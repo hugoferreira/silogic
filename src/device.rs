@@ -20,14 +20,18 @@ pub enum Trigger {
     Either,
     High,
     Low,
+    HighPulse,
+    LowPulse,
 }
 impl Trigger {
-    pub const CONDITIONS: [Self; 5] = [
+    pub const CONDITIONS: [Self; 7] = [
         Self::Rising,
         Self::Falling,
         Self::Either,
         Self::High,
         Self::Low,
+        Self::HighPulse,
+        Self::LowPulse,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -37,18 +41,44 @@ impl Trigger {
             Self::Either => "Either edge",
             Self::High => "High level",
             Self::Low => "Low level",
+            Self::HighPulse => "High pulse width",
+            Self::LowPulse => "Low pulse width",
         }
     }
-    fn condition(self) -> Option<Condition> {
+    pub fn is_pulse(self) -> bool {
+        matches!(self, Self::HighPulse | Self::LowPulse)
+    }
+    fn condition(self, rate: u64, pulse: PulseSettings) -> Result<Condition, String> {
+        let to_samples =
+            |ns| ((u128::from(ns) * u128::from(rate)) / 1000).min(u128::from(u64::MAX)) as u64;
+        let min = (u128::from(pulse.min_ns) * u128::from(rate))
+            .div_ceil(1000)
+            .clamp(1, u128::from(u64::MAX)) as u64;
+        let max = (pulse.max_ns != 0).then(|| to_samples(pulse.max_ns));
+        if self.is_pulse() && max.is_some_and(|max| max < min) {
+            return Err("No whole sample period fits these pulse width limits.".into());
+        }
         match self {
-            Self::Off => None,
-            Self::Rising => Some(Condition::Rising),
-            Self::Falling => Some(Condition::Falling),
-            Self::Either => Some(Condition::Either),
-            Self::High => Some(Condition::High),
-            Self::Low => Some(Condition::Low),
+            Self::Off => Err("Choose a trigger condition.".into()),
+            Self::Rising => Ok(Condition::Rising),
+            Self::Falling => Ok(Condition::Falling),
+            Self::Either => Ok(Condition::Either),
+            Self::High => Ok(Condition::High),
+            Self::Low => Ok(Condition::Low),
+            Self::HighPulse | Self::LowPulse => Ok(Condition::Pulse {
+                high: self == Self::HighPulse,
+                min,
+                max,
+            }),
         }
     }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PulseSettings {
+    pub min_ns: u64,
+    pub max_ns: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +99,9 @@ pub struct Settings {
     pub trigger: Trigger,
     pub trigger_pin: usize,
     pub pretrigger_percent: u8,
+    pub pulse: PulseSettings,
+    pub qualifier_mask: u16,
+    pub qualifier_value: u16,
 }
 
 // Earlier versions stored a contiguous device mode as `channels`.
@@ -85,6 +118,12 @@ struct SavedSettings {
     trigger_pin: usize,
     #[serde(default = "default_pretrigger")]
     pretrigger_percent: u8,
+    #[serde(default)]
+    pulse: PulseSettings,
+    #[serde(default)]
+    qualifier_mask: u16,
+    #[serde(default)]
+    qualifier_value: u16,
 }
 
 const fn default_pretrigger() -> u8 {
@@ -116,6 +155,9 @@ impl From<SavedSettings> for Settings {
             },
             trigger_pin: saved.trigger_pin,
             pretrigger_percent: saved.pretrigger_percent.min(100),
+            pulse: saved.pulse,
+            qualifier_mask: saved.qualifier_mask,
+            qualifier_value: saved.qualifier_value,
         };
         settings.apply_channel_limits(LinkSpeed::Unknown);
         settings.threshold = settings
@@ -136,6 +178,9 @@ impl Default for Settings {
             trigger: Trigger::Rising,
             trigger_pin: 0,
             pretrigger_percent: default_pretrigger(),
+            pulse: PulseSettings::default(),
+            qualifier_mask: 0,
+            qualifier_value: 0,
         }
     }
 }
@@ -173,19 +218,21 @@ impl Settings {
             self.trigger_pin = self.enabled_channels.trailing_zeros() as usize;
         }
         self.milliseconds = self.milliseconds.clamp(1, self.max_duration_ms().max(1));
+        self.qualifier_mask &= self.enabled_channels & !(1 << self.trigger_pin.min(15));
+        self.qualifier_value &= self.qualifier_mask;
     }
 
     fn capture_config(&self, link: LinkSpeed) -> Result<Config, String> {
         let samples = usize::try_from(self.sample_count()).unwrap_or(usize::MAX);
         let trigger = if self.mode == CaptureMode::Trigger {
-            Some(slogic_usb::Trigger {
-                pin: self.trigger_pin,
-                condition: self
-                    .trigger
-                    .condition()
-                    .ok_or("Choose a trigger condition.")?,
-                pretrigger_percent: self.pretrigger_percent,
-            })
+            let mut trigger = slogic_usb::Trigger::new(
+                self.trigger_pin,
+                self.trigger_condition()?,
+                self.pretrigger_percent,
+            );
+            trigger.qualifier_mask = self.qualifier_mask;
+            trigger.qualifier_value = self.qualifier_value;
+            Some(trigger)
         } else {
             None
         };
@@ -199,6 +246,10 @@ impl Settings {
         };
         config.validate(link).map_err(|error| error.to_string())?;
         Ok(config)
+    }
+
+    pub fn trigger_condition(&self) -> Result<Condition, String> {
+        self.trigger.condition(self.rate_mhz, self.pulse)
     }
 }
 
@@ -240,6 +291,36 @@ pub fn record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pulse_limits_round_inward_and_excluded_qualifiers_clear() {
+        let mut settings = Settings {
+            rate_mhz: 100,
+            enabled_channels: 0b0111,
+            trigger: Trigger::LowPulse,
+            trigger_pin: 1,
+            pulse: PulseSettings {
+                min_ns: 11,
+                max_ns: 29,
+            },
+            qualifier_mask: 0b1111,
+            qualifier_value: 0b1111,
+            ..Settings::default()
+        };
+        settings.apply_channel_limits(LinkSpeed::Usb3);
+        assert_eq!(settings.qualifier_mask, 0b0101);
+        assert_eq!(settings.qualifier_value, 0b0101);
+        assert!(matches!(
+            settings.trigger_condition().unwrap(),
+            Condition::Pulse {
+                high: false,
+                min: 2,
+                max: Some(2)
+            }
+        ));
+        settings.pulse.max_ns = 19;
+        assert!(settings.trigger_condition().is_err());
+    }
 
     #[test]
     fn highest_input_and_negotiated_link_limit_sample_rates() {
@@ -311,8 +392,8 @@ mod tests {
         assert_eq!(settings.mode, CaptureMode::Trigger);
         assert_eq!(settings.pretrigger_percent, 10);
         assert!(matches!(
-            settings.trigger.condition(),
-            Some(Condition::Either)
+            settings.trigger_condition(),
+            Ok(Condition::Either)
         ));
         assert_eq!(settings.trigger_pin, 7);
         let saved = serde_json::to_string(&settings).unwrap();

@@ -317,6 +317,11 @@ pub enum Condition {
     Either,
     High,
     Low,
+    Pulse {
+        high: bool,
+        min: u64,
+        max: Option<u64>,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -324,6 +329,20 @@ pub struct Trigger {
     pub pin: usize,
     pub condition: Condition,
     pub pretrigger_percent: u8,
+    pub qualifier_mask: u16,
+    pub qualifier_value: u16,
+}
+
+impl Trigger {
+    pub fn new(pin: usize, condition: Condition, pretrigger_percent: u8) -> Self {
+        Self {
+            pin,
+            condition,
+            pretrigger_percent,
+            qualifier_mask: 0,
+            qualifier_value: 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -363,6 +382,20 @@ impl Config {
             }
             if trigger.pretrigger_percent > 100 {
                 return Err(Error::Invalid("Set pre-trigger between 0% and 100%."));
+            }
+            if trigger.qualifier_mask & !(self.inputs & !(1 << trigger.pin)) != 0
+                || trigger.qualifier_value & !trigger.qualifier_mask != 0
+            {
+                return Err(Error::Invalid(
+                    "Trigger qualifiers must use other enabled inputs.",
+                ));
+            }
+            if let Condition::Pulse { min, max, .. } = trigger.condition
+                && (min == 0 || max.is_some_and(|max| max < min))
+            {
+                return Err(Error::Invalid(
+                    "Pulse widths must include at least one whole sample period.",
+                ));
             }
         }
         Ok(())

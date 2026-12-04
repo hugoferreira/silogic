@@ -76,3 +76,9 @@ The headless screen profile measured 0.440 ms p95 for the stationary decoded vie
 The packet toolbar decodes the visible time range or the A/B interval, and can search the entire capture using the packet text and protocol filter. Range decode walks the earlier signal context to preserve protocol framing and only formats events that overlap the range. The table retains its bounded display limit. **Export all matches** streams CSV beyond that limit in decoder order, with rows in time order within each decoder.
 
 A simulated SPI stream with more than 100,000 words verifies the table limit, a late time range, a unique match beyond the limit, and uncapped streaming. Resumable decoder checkpoints and time-order merging across decoders in the uncapped export remain open.
+
+### 5. Compound triggers
+
+Trigger mode supports high and low pulse widths and an optional set of required levels on other enabled inputs. Widths are rounded inward to whole sample periods. A pulse triggers at its ending edge, where qualifying levels are checked. A maximum of zero leaves the upper bound open.
+
+USB replay covers short, overlong, unqualified, and accepted pulses split across transfers, including the ordering of pre-trigger and post-trigger data. The basic trigger path keeps its existing packed buffer. Physical analyzer validation and protocol-result triggers remain open.

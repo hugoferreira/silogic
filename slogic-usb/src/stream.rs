@@ -142,12 +142,13 @@ impl Collector {
 }
 
 struct Armed {
-    condition: Condition,
+    trigger: Trigger,
     pin_mask: u16,
     pretrigger: usize,
     before: Samples,
     oldest: usize,
     previous: Option<bool>,
+    pulse_length: Option<u64>,
 }
 
 impl Armed {
@@ -158,12 +159,13 @@ impl Armed {
             .try_reserve_exact(pretrigger)
             .map_err(|_| Error::Memory)?;
         Ok(Self {
-            condition: trigger.condition,
+            trigger,
             pin_mask: 1 << trigger.pin,
             pretrigger,
             before,
             oldest: 0,
             previous: None,
+            pulse_length: None,
         })
     }
 
@@ -174,17 +176,46 @@ impl Armed {
             self.previous = Some(incoming.value(fill - 1) & self.pin_mask != 0);
         }
         let candidates = incoming.slice(fill..incoming.len());
-        let hit = candidates.iter().position(|sample| {
-            let high = sample & self.pin_mask != 0;
-            let previous = self.previous.replace(high);
-            match self.condition {
-                Condition::Rising => high && previous == Some(false),
-                Condition::Falling => !high && previous == Some(true),
-                Condition::Either => previous.is_some_and(|value| value != high),
-                Condition::High => high,
-                Condition::Low => !high,
-            }
-        });
+        let qualified =
+            |sample| sample & self.trigger.qualifier_mask == self.trigger.qualifier_value;
+        let hit = match self.trigger.condition {
+            Condition::Pulse {
+                high: polarity,
+                min,
+                max,
+            } => candidates.iter().position(|sample| {
+                let high = sample & self.pin_mask != 0;
+                let previous = self.previous.replace(high);
+                if high == polarity {
+                    if previous == Some(!high) {
+                        self.pulse_length = Some(1);
+                    } else if let Some(length) = &mut self.pulse_length {
+                        *length = length.saturating_add(1);
+                    }
+                    false
+                } else {
+                    self.pulse_length
+                        .take()
+                        .is_some_and(|length| length >= min && max.is_none_or(|max| length <= max))
+                        && qualified(sample)
+                }
+            }),
+            condition => candidates.iter().position(|sample| {
+                let high = sample & self.pin_mask != 0;
+                let previous = self.previous.replace(high);
+                let hit = match condition {
+                    Condition::Rising => high && previous == Some(false),
+                    Condition::Falling => !high && previous == Some(true),
+                    Condition::Either => previous.is_some_and(|value| value != high),
+                    Condition::High => high,
+                    Condition::Low => !high,
+                    Condition::Pulse { .. } => {
+                        unreachable!("pulse conditions use the pulse counter")
+                    }
+                };
+                hit && qualified(sample)
+            }),
+        };
 
         self.remember(candidates.slice(0..hit.unwrap_or(candidates.len())));
         hit.map(|offset| fill + offset)
@@ -260,11 +291,7 @@ mod tests {
     #[test]
     fn keeps_exact_pretrigger_history_and_finds_edge_across_transfers() {
         let mut config = config(5);
-        config.trigger = Some(Trigger {
-            pin: 15,
-            condition: Condition::Rising,
-            pretrigger_percent: 40,
-        });
+        config.trigger = Some(Trigger::new(15, Condition::Rising, 40));
         let mut collector = Collector::new(config).unwrap();
         let mut decoder = SampleDecoder::new(16);
         collector.receive(&mut decoder, &[0; 4]).unwrap();
@@ -293,11 +320,7 @@ mod tests {
     fn arms_after_history_is_full_even_when_all_samples_precede_the_trigger() {
         let mut config = config(2);
         config.inputs = 1;
-        config.trigger = Some(Trigger {
-            pin: 0,
-            condition: Condition::High,
-            pretrigger_percent: 100,
-        });
+        config.trigger = Some(Trigger::new(0, Condition::High, 100));
         let mut collector = Collector::new(config).unwrap();
         let mut decoder = SampleDecoder::new(4);
         collector
@@ -313,11 +336,7 @@ mod tests {
     fn wraps_odd_pretrigger_history_and_appends_odd_aligned_nibbles() {
         let mut config = config(6);
         config.inputs = 0x0f;
-        config.trigger = Some(Trigger {
-            pin: 0,
-            condition: Condition::Rising,
-            pretrigger_percent: 50,
-        });
+        config.trigger = Some(Trigger::new(0, Condition::Rising, 50));
         let mut collector = Collector::new(config).unwrap();
         let mut decoder = SampleDecoder::new(4);
         for bytes in [&[0, 0][..], &[0, 0, 0x42, 0x86], &[0xca], &[0xf7], &[0x3b]] {
@@ -328,6 +347,48 @@ mod tests {
         assert_eq!(
             capture.samples.slice(0..6).iter().collect::<Vec<_>>(),
             [8, 10, 12, 7, 15, 11]
+        );
+    }
+
+    #[test]
+    fn pulse_trigger_uses_exact_width_and_qualifiers_across_usb_transfers() {
+        let mut config = config(6);
+        let mut trigger = Trigger::new(
+            15,
+            Condition::Pulse {
+                high: true,
+                min: 2,
+                max: Some(3),
+            },
+            50,
+        );
+        trigger.qualifier_mask = 1;
+        trigger.qualifier_value = 1;
+        config.trigger = Some(trigger);
+        let mut collector = Collector::new(config).unwrap();
+        let mut decoder = SampleDecoder::new(16);
+        collector.receive(&mut decoder, &[0; 4]).unwrap();
+        let mut feed = |collector: &mut Collector, values: &[u16]| {
+            let bytes: Vec<_> = values
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect();
+            collector.receive(&mut decoder, &bytes).unwrap();
+        };
+        feed(&mut collector, &[0, 0, 0, 0x8000, 1, 0x8000, 0x8000, 0]);
+        assert!(
+            collector.waiting(),
+            "short and unqualified pulses must be ignored"
+        );
+        feed(&mut collector, &[0x8000, 0x8000, 0x8000, 0x8000, 1, 0x8000]);
+        assert!(collector.waiting(), "an overlong pulse must be ignored");
+        feed(&mut collector, &[0x8001, 0x8000, 1, 0, 1]);
+        assert!(collector.complete());
+        let capture = collector.finish();
+        assert_eq!(capture.trigger_index, Some(3));
+        assert_eq!(
+            capture.samples.slice(0..6).iter().collect::<Vec<_>>(),
+            [0x8000, 0x8001, 0x8000, 1, 0, 1]
         );
     }
 

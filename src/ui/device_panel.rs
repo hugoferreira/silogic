@@ -1,7 +1,7 @@
 use super::{App, CaptureJob, Phase};
 use crate::{
     acquisition,
-    device::{self, Device, LinkSpeed},
+    device::{self, CaptureMode, Device, LinkSpeed},
 };
 use eframe::egui::{self, Color32, ComboBox, Context, Margin, RichText, Ui, vec2};
 #[cfg(test)]
@@ -59,6 +59,8 @@ impl App {
         let has_inputs = self.library.settings.enabled_channels != 0;
         let speed = self.device_link();
         let has_rate = !self.library.settings.sample_rates(speed).is_empty();
+        let valid_trigger = self.library.settings.mode != CaptureMode::Trigger
+            || self.library.settings.trigger_condition().is_ok();
         let start = Command::new("Start capture")
             .icon(Icon::Record)
             .appearance(Appearance::Context);
@@ -66,12 +68,14 @@ impl App {
             start.tooltip("Select at least one digital input")
         } else if !has_rate {
             start.tooltip("Connect the analyzer to a faster USB port")
+        } else if !valid_trigger {
+            start.tooltip("Adjust the trigger pulse width limits")
         } else {
             start
         };
         (
             start,
-            has_rate && !self.capture_job.busy() && !self.scan_running,
+            has_rate && valid_trigger && !self.capture_job.busy() && !self.scan_running,
         )
     }
 

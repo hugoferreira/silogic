@@ -118,32 +118,13 @@ impl App {
                             .size(11.5)
                             .color(MUTED),
                     );
-                    ui.horizontal_wrapped(|ui| {
-                        for pin in channel_indices(channels) {
-                            let bit = 1 << pin;
-                            let state = match (tools.mask & bit != 0, tools.value & bit != 0) {
-                                (false, _) => "×",
-                                (true, false) => "0",
-                                (true, true) => "1",
-                            };
-                            if ui
-                                .add_enabled(
-                                    !busy,
-                                    Command::new(&format!("D{pin} {state}")).selected(state != "×"),
-                                )
-                                .clicked()
-                            {
-                                match state {
-                                    "×" => tools.mask |= bit,
-                                    "0" => tools.value |= bit,
-                                    _ => {
-                                        tools.mask &= !bit;
-                                        tools.value &= !bit;
-                                    }
-                                }
-                            }
-                        }
-                    });
+                    crate::acquisition::input_pattern(
+                        ui,
+                        channels,
+                        &mut tools.mask,
+                        &mut tools.value,
+                        !busy,
+                    );
                     ui.horizontal(|ui| {
                         for (backwards, label) in [(true, "Previous match"), (false, "Next match")]
                         {

@@ -176,10 +176,80 @@ fn trigger_setup(ui: &mut Ui, settings: &mut Settings) {
         &mut settings.trigger,
         Trigger::CONDITIONS.map(|condition| (condition, condition.name())),
     );
+    if settings.trigger.is_pulse() {
+        const MAX_WIDTH_NS: u64 = 120_000_000_000;
+        Property::settings("Minimum width").count(
+            ui,
+            &mut settings.pulse.min_ns,
+            0..=MAX_WIDTH_NS,
+            " ns",
+        );
+        Property::settings("Maximum width")
+            .hover("Set to 0 for no maximum. A pulse triggers when it ends.")
+            .count(ui, &mut settings.pulse.max_ns, 0..=MAX_WIDTH_NS, " ns");
+        if let Err(error) = settings.trigger_condition() {
+            ui.label(RichText::new(error).size(12.0).color(ERROR));
+        }
+    }
+    let inputs = settings.enabled_channels & !(1 << settings.trigger_pin.min(15));
+    if inputs != 0 {
+        let count = (settings.qualifier_mask & inputs).count_ones();
+        ui.collapsing(format!("Qualifying inputs ({count})"), |ui| {
+            ui.label(
+                RichText::new("Require these levels when the trigger fires.")
+                    .size(11.5)
+                    .color(MUTED),
+            );
+            input_pattern(
+                ui,
+                inputs,
+                &mut settings.qualifier_mask,
+                &mut settings.qualifier_value,
+                true,
+            );
+        });
+    }
     Property::settings("Pre-trigger")
         .hover("Percentage of the capture reserved for samples before the trigger")
         .count(ui, &mut settings.pretrigger_percent, 0..=100, "%");
     ui.add_space(6.0);
+}
+
+pub(crate) fn input_pattern(
+    ui: &mut Ui,
+    inputs: u16,
+    mask: &mut u16,
+    value: &mut u16,
+    enabled: bool,
+) {
+    ui.horizontal_wrapped(|ui| {
+        for pin in channel_indices(inputs) {
+            let bit = 1 << pin;
+            let state = match (*mask & bit != 0, *value & bit != 0) {
+                (false, _) => "×",
+                (true, false) => "0",
+                (true, true) => "1",
+            };
+            if ui
+                .add_enabled(
+                    enabled,
+                    Command::new(&format!("D{pin} {state}"))
+                        .selected(state != "×")
+                        .tooltip("Cycle between Any, Low, and High"),
+                )
+                .clicked()
+            {
+                match state {
+                    "×" => *mask |= bit,
+                    "0" => *value |= bit,
+                    _ => {
+                        *mask &= !bit;
+                        *value &= !bit;
+                    }
+                }
+            }
+        }
+    });
 }
 
 #[cfg(test)]
