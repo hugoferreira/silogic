@@ -230,6 +230,7 @@ pub fn record(
         names,
         raw.samples,
     );
+    capture.trigger_sample = raw.trigger_index;
     capture
         .retain_channels(settings.enabled_channels)
         .map_err(CaptureError::Failed)?;

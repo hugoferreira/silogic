@@ -56,3 +56,9 @@ Full HDL trace viewing is a separate milestone. To import VCD or FST faithfully,
 Use **File → Export waveform as VCD**. Export runs in the background, walks changes in the packed or indexed capture, and replaces the destination after a successful write. It uses the coarsest VCD time unit that represents the sample period exactly, with rounding to the nearest picosecond when necessary. Channel labels are made unique and VCD-compatible.
 
 Simulated captures cover sparse inputs, simultaneous transitions, all three packed widths, indexed block boundaries, and corrupted blocks. GTKWave's VCD-to-FST and FST-to-VCD tools preserved the fixture's signals, timing, and final timestamp. A direct PulseView round trip and export progress or cancellation for very large traces remain open.
+
+### 2. Trigger marker and jump
+
+Triggered captures show a marker in the waveform and overview. Choose **Go to trigger** under Capture details or press **J**. The jump zooms in from an overview and keeps closer zoom levels. `SILOGIC5` stores the trigger sample position with the existing packed payload. Earlier captures still open, and captures without trigger metadata keep their existing file format.
+
+Replay tests cover the USB trigger index. Capture tests reopen raw and compressed data with a trigger at the beginning, inside the data, and at the end of a 100% pre-trigger capture. They also reject a corrupt index. Trigger configuration and multi-event triggering remain separate from the saved marker.

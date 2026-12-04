@@ -9,7 +9,7 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Mesh, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 
-use silogic_controls::theme::{LINE as BORDER, MUTED, PANE_RADIUS, TEXT};
+use silogic_controls::theme::{LINE as BORDER, MUTED, PANE_RADIUS, TEXT, WARNING};
 
 const NAVIGATION_DEBOUNCE: f64 = 0.3;
 const WHEEL_DELTA: f64 = 120.0;
@@ -170,6 +170,15 @@ impl Navigation {
         self.change(center - span * 0.5, span, None);
     }
 
+    pub fn jump(&mut self, sample: usize, span: f64) {
+        let span = span.clamp((self.total as f64).min(8.0), self.total as f64);
+        self.change(sample as f64 - span * 0.5, span, None);
+    }
+
+    pub fn jump_to_trigger(&mut self, sample: usize) {
+        self.jump(sample, self.view.span.min(self.total as f64 / 16.0));
+    }
+
     fn mark(&mut self, pos: usize) {
         match (self.a, self.b) {
             (Some(_), None) => self.b = Some(pos),
@@ -328,6 +337,10 @@ pub fn draw(
         pixels_per_point,
         &mut nav.drawing,
     );
+    if let Some(sample) = capture.trigger_sample {
+        let x = overview.left() + overview.width() * (sample as f64 / capture.len() as f64) as f32;
+        painter.vline(x, overview.y_range(), Stroke::new(1.0, WARNING));
+    }
 
     let axis = TimeAxis {
         view: nav.view,
@@ -587,6 +600,24 @@ pub fn draw(
         && let Some(pos) = response.interact_pointer_pos()
     {
         nav.mark(to_sample(pos.x));
+    }
+    if let Some(sample) = capture.trigger_sample
+        && (nav.view.first..=nav.view.first + nav.view.span).contains(&(sample as f64))
+    {
+        let x = to_x(sample as f64);
+        grid.vline(x, ruler.top()..=trace.bottom(), Stroke::new(1.4, WARNING));
+        let (offset, anchor) = if x + 58.0 > plot.right() {
+            (-4.0, Align2::RIGHT_TOP)
+        } else {
+            (4.0, Align2::LEFT_TOP)
+        };
+        grid.text(
+            pos2(x + offset, ruler.bottom() + 3.0),
+            anchor,
+            "Trigger",
+            FontId::proportional(11.0),
+            WARNING,
+        );
     }
     if let (Some(a), Some(b)) = (nav.a, nav.b) {
         let (x0, x1) = (to_x(a.min(b) as f64), to_x(a.max(b) as f64));
@@ -1327,5 +1358,18 @@ mod tests {
         n.pan_key(-0.15);
         n.undo();
         assert_eq!(n.view.first, 27000.0);
+    }
+
+    #[test]
+    fn trigger_jump_zooms_and_keeps_start_and_exclusive_end_visible() {
+        let mut nav = Navigation::new(1600);
+        nav.jump_to_trigger(700);
+        assert_eq!((nav.view.first, nav.view.span), (650.0, 100.0));
+        nav.jump_to_trigger(0);
+        assert_eq!((nav.view.first, nav.view.span), (0.0, 100.0));
+        nav.jump_to_trigger(1600);
+        assert_eq!((nav.view.first, nav.view.span), (1500.0, 100.0));
+        nav.undo();
+        assert_eq!(nav.view.first, 0.0);
     }
 }

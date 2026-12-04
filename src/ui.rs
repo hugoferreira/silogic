@@ -680,6 +680,17 @@ impl App {
         key_value(ui, "Sample rate", &waveform::rate(self.capture.rate));
         key_value(ui, "Samples", &waveform::grouped(self.capture.len()));
         key_value(ui, "Channels", &format!("{}", self.capture.channel_count()));
+        if let Some(sample) = self.capture.trigger_sample {
+            let time = waveform::duration(sample as f64 / self.capture.rate as f64);
+            if ui
+                .add(
+                    Command::new(&format!("Go to trigger · {time}")).tooltip("Jump to trigger (J)"),
+                )
+                .clicked()
+            {
+                self.nav.jump_to_trigger(sample);
+            }
+        }
     }
 
     fn history(&mut self, ui: &mut Ui, ctx: &Context) {
@@ -886,6 +897,11 @@ impl App {
             }
             if input.key_pressed(Key::M) {
                 self.nav.measuring = !self.nav.measuring;
+            }
+            if input.key_pressed(Key::J)
+                && let Some(sample) = self.capture.trigger_sample
+            {
+                self.nav.jump_to_trigger(sample);
             }
             if input.key_pressed(Key::Plus) || input.key_pressed(Key::Equals) {
                 self.nav.zoom_center(0.5);

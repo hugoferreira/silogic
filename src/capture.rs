@@ -20,6 +20,7 @@ const BLOCK: usize = 32;
 const LEGACY_MAGIC: [u8; 8] = *b"SILOGIC1";
 const MASKED_MAGIC: [u8; 8] = *b"SILOGIC2";
 const MAGIC: [u8; 8] = *b"SILOGIC3";
+const TRIGGER_MAGIC: [u8; 8] = *b"SILOGIC5";
 const COMPRESSED: u8 = 0x80;
 const COMPRESSION_LEVEL: i32 = 1;
 
@@ -41,6 +42,7 @@ pub struct Capture {
     pub rate: u64,
     pub names: Vec<String>,
     pub enabled_channels: u16,
+    pub trigger_sample: Option<usize>,
     data: Data,
 }
 
@@ -52,6 +54,7 @@ impl Capture {
             title,
             rate,
             enabled_channels: channel_mask(names.len()),
+            trigger_sample: None,
             names,
             data: Data::Memory { samples, summaries },
         }
@@ -77,10 +80,7 @@ impl Capture {
             Data::Memory { .. } => Ok(self.clone()),
             Data::Disk(recording) => Ok(Arc::new(Self {
                 data: Data::Disk(Arc::new(recording.fork_reader()?)),
-                title: self.title.clone(),
-                rate: self.rate,
-                names: self.names.clone(),
-                enabled_channels: self.enabled_channels,
+                ..self.as_ref().clone()
             })),
         }
     }
@@ -203,12 +203,26 @@ impl Capture {
             let compression = choose_compression(payload)?;
             let flags = if compression.is_some() { COMPRESSED } else { 0 };
             let format = samples.width() as u8 | flags;
-            writer.write_all(&MAGIC)?;
+            let magic = if self.trigger_sample.is_some() {
+                TRIGGER_MAGIC
+            } else {
+                MAGIC
+            };
+            writer.write_all(&magic)?;
             writer.write_all(&self.rate.to_le_bytes())?;
             writer.write_all(&(samples.len() as u64).to_le_bytes())?;
             writer.write_all(&[self.names.len() as u8])?;
             writer.write_all(&self.enabled_channels.to_le_bytes())?;
             writer.write_all(&[format])?;
+            if let Some(sample) = self.trigger_sample {
+                if sample > samples.len() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "Trigger is outside the capture",
+                    ));
+                }
+                writer.write_all(&(sample as u64).to_le_bytes())?;
+            }
             for name in &self.names {
                 let mut end = name.len().min(255);
                 while !name.is_char_boundary(end) {
@@ -415,6 +429,7 @@ pub fn open(path: &Path) -> Result<Arc<Capture>, String> {
                 rate,
                 names,
                 enabled_channels,
+                trigger_sample: None,
                 data: Data::Disk(Arc::new(recording)),
             }
         } else {
@@ -432,7 +447,7 @@ fn read_native(file: File, title: String) -> std::io::Result<Capture> {
     let rate = u64::from_le_bytes(header[8..16].try_into().unwrap());
     let count = u64::from_le_bytes(header[16..24].try_into().unwrap());
     let channels = header[24] as usize;
-    if ![LEGACY_MAGIC, MASKED_MAGIC, MAGIC]
+    if ![LEGACY_MAGIC, MASKED_MAGIC, MAGIC, TRIGGER_MAGIC]
         .iter()
         .any(|magic| header[..8] == *magic)
         || !(1..=800_000_000).contains(&rate)
@@ -456,7 +471,8 @@ fn read_native(file: File, title: String) -> std::io::Result<Capture> {
             ));
         }
     }
-    let packed = header[..8] == MAGIC;
+    let has_trigger = header[..8] == TRIGGER_MAGIC;
+    let packed = header[..8] == MAGIC || has_trigger;
     let (width, compressed) = if packed {
         let mut value = [0];
         r.read_exact(&mut value)?;
@@ -465,6 +481,20 @@ fn read_native(file: File, title: String) -> std::io::Result<Capture> {
         (width, value[0] & COMPRESSED != 0)
     } else {
         (SampleWidth::Word, false)
+    };
+    let trigger_sample = if has_trigger {
+        let mut value = [0; 8];
+        r.read_exact(&mut value)?;
+        let sample = u64::from_le_bytes(value);
+        if sample > count {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "Trigger is outside the capture",
+            ));
+        }
+        Some(sample as usize)
+    } else {
+        None
     };
     let mut names = Vec::new();
     for _ in 0..channels {
@@ -485,6 +515,7 @@ fn read_native(file: File, title: String) -> std::io::Result<Capture> {
     let samples = Samples::from_packed(width, count, bytes).unwrap();
     let mut capture = Capture::new(title, rate, names, samples);
     capture.enabled_channels = enabled;
+    capture.trigger_sample = trigger_sample;
     Ok(capture)
 }
 
@@ -806,7 +837,32 @@ mod tests {
         file.write_all(&[0, 0, 2, 0]).unwrap();
         let capture = open(&path).unwrap();
         assert_eq!(capture.enabled_channels, 0b11);
+        assert_eq!(capture.trigger_sample, None);
         assert!(capture.bit(1, 1));
+    }
+
+    #[test]
+    fn triggered_captures_preserve_sample_boundaries_and_reject_invalid_metadata() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("trigger.silogic");
+        for (count, trigger) in [(3, 0), (130_001, 123_456), (130_001, 130_001)] {
+            let mut original = Capture::new(
+                "trigger".into(),
+                100_000_000,
+                vec!["D0".into()],
+                vec![0; count],
+            );
+            original.trigger_sample = Some(trigger);
+            original.save(&mut File::create(&path).unwrap()).unwrap();
+            let reopened = open(&path).unwrap();
+            assert_eq!(reopened.trigger_sample, Some(trigger));
+            assert_eq!(reopened.memory_samples(), original.memory_samples());
+            assert_eq!(&std::fs::read(&path).unwrap()[..8], &TRIGGER_MAGIC);
+        }
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[28..36].copy_from_slice(&u64::MAX.to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(open(&path).err().unwrap().contains("Trigger is outside"));
     }
 
     #[test]
