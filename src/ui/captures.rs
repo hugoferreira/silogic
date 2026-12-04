@@ -1,0 +1,475 @@
+use super::{App, Message, Panel};
+use crate::{
+    capture::{self, Capture, CaptureError},
+    decode,
+    device::{self, CaptureMode, Device, Phase, continuous},
+    library::{self, Entry},
+    waveform::Navigation,
+};
+use eframe::egui::{Context, Label, RichText, Ui};
+use silogic_controls::theme::MUTED;
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+/// Scanning is independent so opening a file can overlap the startup USB scan.
+#[derive(Default)]
+pub(super) enum CaptureJob {
+    #[default]
+    Idle,
+    Opening {
+        history_index: Option<usize>,
+    },
+    Recording {
+        cancel: Arc<AtomicBool>,
+        phase: Option<Phase>,
+        progress: Option<Arc<continuous::Progress>>,
+    },
+}
+
+impl CaptureJob {
+    pub(super) fn busy(&self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CaptureSource {
+    Example,
+    File,
+    History(usize),
+}
+
+pub(super) struct LoadedCapture {
+    capture: Arc<Capture>,
+    new_entry: Option<Entry>,
+    status: String,
+    interrupted: bool,
+}
+
+impl App {
+    pub(super) fn scan(&mut self, ctx: &Context) {
+        if self.scan_running || self.capture_job.busy() {
+            return;
+        }
+        self.device_info_open = false;
+        self.scan_running = true;
+        self.report("Scanning USB…", false);
+        self.worker(ctx, || Message::Devices(device::scan()));
+    }
+
+    pub(super) fn finish_scan(&mut self, result: Result<Vec<Device>, String>) {
+        self.scan_running = false;
+        self.device_index = 0;
+        match result {
+            Ok(devices) => {
+                let status = match devices.len() {
+                    0 => "No SLogic16U3 found".into(),
+                    1 => "SLogic16U3 connected".into(),
+                    count => format!("{count} analyzers found"),
+                };
+                self.devices = devices;
+                self.report(status, false);
+            }
+            Err(error) => {
+                self.devices.clear();
+                self.report(error, true);
+            }
+        }
+    }
+
+    pub(super) fn selected_device(&self) -> Option<&Device> {
+        self.devices.get(self.device_index)
+    }
+
+    pub(super) fn toggle_capture(&mut self, ctx: &Context) {
+        if let CaptureJob::Recording { cancel, phase, .. } = &self.capture_job {
+            if *phase != Some(Phase::Finishing) {
+                cancel.store(true, Ordering::Relaxed);
+                self.report("Stopping capture…", false);
+            }
+            return;
+        }
+        if self.capture_job.busy() || self.scan_running {
+            return;
+        }
+        let Some(device) = self.selected_device().cloned() else {
+            self.panel = Panel::Device;
+            self.scan(ctx);
+            return;
+        };
+        let folder = self.folder.clone();
+        let mut config = self.library.settings.clone();
+        config.apply_channel_limits(device.link_speed());
+        let progress = (config.mode == CaptureMode::Continuous)
+            .then(|| Arc::new(continuous::Progress::new(config.rate_mhz)));
+        if progress.is_some() && folder.is_none() {
+            self.report("The capture history folder is unavailable.", true);
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.capture_job = CaptureJob::Recording {
+            cancel: cancel.clone(),
+            phase: None,
+            progress: progress.clone(),
+        };
+        self.report("Preparing analyzer…", false);
+        let number = self.library.history.len() + 1;
+        let channel = self.tx.clone();
+        let phase_ctx = ctx.clone();
+        self.worker(ctx, move || {
+            let notify_phase = |phase| {
+                let _ = channel.send(Message::CapturePhase(phase));
+                phase_ctx.request_repaint();
+            };
+            let title = format!("Capture {number}");
+            let result = if let (Some(folder), Some(progress)) = (folder.as_deref(), progress) {
+                continuous::record(&device, &config, &cancel, &progress, folder, notify_phase).map(
+                    |finished| {
+                        let mut capture = finished.capture;
+                        Arc::make_mut(&mut capture).title = title;
+                        let (status, interrupted) = match finished.interruption {
+                            Some(error) => {
+                                (format!("Saved an interrupted recording. {error}"), true)
+                            }
+                            None => ("Continuous recording saved".into(), false),
+                        };
+                        LoadedCapture {
+                            new_entry: Some(Entry::from_capture(&capture, finished.path)),
+                            capture,
+                            status,
+                            interrupted,
+                        }
+                    },
+                )
+            } else {
+                device::record(&device, &config, &cancel, notify_phase).map(|mut capture| {
+                    Arc::make_mut(&mut capture).title = title;
+                    archive_capture(capture, folder.as_deref(), None)
+                })
+            };
+            Message::Capture(result)
+        });
+    }
+
+    pub(super) fn update_capture_phase(&mut self, phase: Phase) {
+        let CaptureJob::Recording {
+            cancel,
+            phase: current,
+            ..
+        } = &mut self.capture_job
+        else {
+            return;
+        };
+        *current = Some(phase);
+        if !cancel.load(Ordering::Relaxed) {
+            let status = match phase {
+                Phase::WaitingForTrigger => "Waiting for trigger…",
+                Phase::Recording => "Recording…",
+                Phase::Finishing => "Processing capture…",
+            };
+            self.report(status, false);
+        }
+    }
+
+    pub(super) fn recording_footer(&self, ui: &mut Ui) -> bool {
+        let CaptureJob::Recording {
+            cancel,
+            phase,
+            progress: Some(progress),
+        } = &self.capture_job
+        else {
+            return false;
+        };
+        ui.ctx().request_repaint_after(continuous::USAGE_INTERVAL);
+        let usage = progress.usage();
+        let status = match phase {
+            Some(Phase::Finishing) => "Saving recording",
+            _ if cancel.load(Ordering::Relaxed) => "Stopping recording",
+            Some(Phase::Recording) => "Recording",
+            _ => "Preparing recording",
+        };
+        let (label, bytes) = usage
+            .space
+            .allocated_bytes
+            .map_or(("File size", usage.space.file_bytes), |size| ("Disk", size));
+        let duration = crate::waveform::duration(usage.samples as f64 / progress.rate as f64);
+        let details = format!(
+            "{status} · Buffer memory {} · {label} {} · {duration}",
+            storage_size(usage.memory as u64),
+            storage_size(bytes),
+        );
+        ui.add(Label::new(RichText::new(details).size(11.5).color(MUTED)).truncate())
+            .on_hover_ui(|ui| {
+                ui.label(format!("Recording buffers: {} bytes", usage.memory));
+                ui.label(format!(
+                    "Sample data awaiting disk: {} bytes",
+                    usage.buffered
+                ));
+                if let Some(bytes) = usage.space.allocated_bytes {
+                    ui.label(format!(
+                        "Disk allocation including recovery reserve: {bytes} bytes"
+                    ));
+                }
+                ui.label(format!(
+                    "Recording file size: {} bytes",
+                    usage.space.file_bytes
+                ));
+                ui.label(format!(
+                    "{} samples written",
+                    crate::waveform::grouped(usage.samples)
+                ));
+            });
+        true
+    }
+
+    pub(super) fn open_capture(
+        &mut self,
+        ctx: &Context,
+        path: PathBuf,
+        history_index: Option<usize>,
+    ) {
+        if self.capture_job.busy() {
+            return;
+        }
+        self.capture_job = CaptureJob::Opening { history_index };
+        self.report("Opening capture…", false);
+        let folder = self.folder.clone();
+        let old_name = history_index.map(|index| self.library.history[index].name.clone());
+        self.worker(ctx, move || {
+            let result = capture::open(&path).map(|mut capture| {
+                if let Some(name) = old_name {
+                    Arc::make_mut(&mut capture).title = name;
+                    LoadedCapture {
+                        capture,
+                        new_entry: None,
+                        status: "Capture opened".into(),
+                        interrupted: false,
+                    }
+                } else {
+                    archive_capture(capture, folder.as_deref(), Some(path))
+                }
+            });
+            Message::Capture(result.map_err(CaptureError::Failed))
+        });
+    }
+
+    pub(super) fn finish_capture(
+        &mut self,
+        ctx: &Context,
+        result: Result<LoadedCapture, CaptureError>,
+    ) {
+        let history_index = match std::mem::take(&mut self.capture_job) {
+            CaptureJob::Opening { history_index } => history_index,
+            CaptureJob::Recording { .. } => None,
+            CaptureJob::Idle => return,
+        };
+        let saved_or_cancelled = !matches!(result, Err(CaptureError::Failed(_)));
+        match result {
+            Ok(LoadedCapture {
+                capture,
+                new_entry,
+                status,
+                interrupted,
+            }) => {
+                let added_entry = new_entry.is_some();
+                let history_index = match new_entry {
+                    Some(entry) => {
+                        let index = self.library.history.len();
+                        self.library.history.push(entry);
+                        Some(index)
+                    }
+                    None => history_index,
+                };
+                let source = history_index.map_or(CaptureSource::File, CaptureSource::History);
+                self.select_capture(ctx, capture, source, status);
+                self.error = interrupted;
+                if added_entry {
+                    self.persist();
+                }
+            }
+            Err(CaptureError::Cancelled) => self.report("Capture stopped.", false),
+            Err(CaptureError::Failed(error)) => self.report(error, true),
+        }
+        if std::mem::take(&mut self.close_after_recording) && saved_or_cancelled {
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+        }
+    }
+
+    fn select_capture(
+        &mut self,
+        ctx: &Context,
+        capture: Arc<Capture>,
+        source: CaptureSource,
+        status: impl Into<String>,
+    ) {
+        self.nav = Navigation::new(capture.len());
+        self.capture = capture;
+        self.capture_source = source;
+        self.decoders = match source {
+            CaptureSource::Example => decode::demo_decoders(),
+            CaptureSource::File => Vec::new(),
+            CaptureSource::History(index) => self.library.history[index].decoders.clone(),
+        };
+        self.search.clear();
+        self.filter = None;
+        self.report(status, false);
+        self.decode(ctx);
+    }
+
+    pub(super) fn load_demo(&mut self, ctx: &Context) {
+        if !self.capture_job.busy() {
+            self.select_capture(
+                ctx,
+                capture::demo(),
+                CaptureSource::Example,
+                "Example capture",
+            );
+        }
+    }
+
+    pub(super) fn choose_file(&mut self, ctx: &Context) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Digital captures", &["silogic", "sr"])
+            .pick_file()
+        {
+            self.open_capture(ctx, path, None);
+        }
+    }
+
+    pub(super) fn save_capture(&mut self, ctx: &Context) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name(format!("{}.silogic", self.capture.title))
+            .add_filter("SiLogic capture", &["silogic"])
+            .save_file()
+        {
+            let capture = self.capture.clone();
+            self.worker(ctx, move || {
+                Message::Saved(
+                    library::save_capture(&capture, &path).map(|_| "Capture saved".into()),
+                )
+            });
+        }
+    }
+}
+
+fn storage_size(bytes: u64) -> String {
+    let units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+    let unit = bytes.max(1).ilog2() as usize / 10;
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!(
+            "{:.2} {}",
+            bytes as f64 / (1u64 << (unit * 10)) as f64,
+            units[unit]
+        )
+    }
+}
+
+fn archive_capture(
+    capture: Arc<Capture>,
+    folder: Option<&Path>,
+    original: Option<PathBuf>,
+) -> LoadedCapture {
+    let saved = folder
+        .filter(|_| !capture.is_indexed())
+        .map(|folder| library::archive(&capture, folder));
+    let (file, status) = match saved {
+        Some(Ok(path)) => (Some(path), "Capture added to history".into()),
+        Some(Err(error)) => (
+            original,
+            format!("Capture opened · History copy failed: {error}"),
+        ),
+        None => (original, "Capture opened".into()),
+    };
+    let new_entry = file.map(|file| Entry::from_capture(&capture, file));
+    LoadedCapture {
+        capture,
+        new_entry,
+        status,
+        interrupted: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn continuous_counters_remain_visible_while_saving() {
+        use eframe::egui::{RawInput, Rect, Shape, pos2, vec2};
+
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, Some("unused.png".into()), None);
+        for phase in [Phase::Recording, Phase::Finishing] {
+            app.capture_job = CaptureJob::Recording {
+                cancel: Arc::new(AtomicBool::new(phase == Phase::Finishing)),
+                phase: Some(phase),
+                progress: Some(Arc::new(continuous::Progress::new(100))),
+            };
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(850.0, 50.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.horizontal(|ui| {
+                        assert!(app.recording_footer(ui));
+                    });
+                },
+            );
+            let visible = output.shapes.iter().any(|shape| match &shape.shape {
+                Shape::Text(text) => text.galley.text().contains("Buffer memory 0 B · Disk 0 B"),
+                _ => false,
+            });
+            output.textures_delta.clear();
+            assert!(visible);
+        }
+    }
+
+    #[test]
+    fn reopens_history_and_keeps_the_capture_when_a_new_recording_is_cancelled() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, Some("unused.png".into()), None);
+        let capture = capture::demo();
+        let mut entry = Entry::from_capture(&capture, "recording.silogic".into());
+        entry.decoders = decode::demo_decoders();
+        app.library.history.push(entry);
+
+        app.capture_job = CaptureJob::Opening {
+            history_index: Some(0),
+        };
+        app.finish_capture(
+            &ctx,
+            Ok(LoadedCapture {
+                capture: capture.clone(),
+                new_entry: None,
+                status: "Capture opened".into(),
+                interrupted: false,
+            }),
+        );
+        assert!(matches!(app.capture_source, CaptureSource::History(0)));
+        assert!(!app.capture_job.busy());
+        assert!(!app.decoders.is_empty());
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        app.capture_job = CaptureJob::Recording {
+            cancel: cancel.clone(),
+            phase: Some(Phase::Recording),
+            progress: None,
+        };
+        app.toggle_capture(&ctx);
+        assert!(cancel.load(Ordering::Relaxed));
+        app.finish_capture(&ctx, Err(CaptureError::Cancelled));
+        assert!(!app.capture_job.busy());
+        assert!(!app.error);
+        assert_eq!(app.status, "Capture stopped.");
+        assert!(Arc::ptr_eq(&app.capture, &capture));
+        assert_eq!(app.library.history.len(), 1);
+    }
+}

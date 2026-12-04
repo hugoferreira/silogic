@@ -1,0 +1,8 @@
+[package]
+name = "slogic-usb"
+version = "0.1.0"
+edition = "2024"
+description = "Native Rust USB acquisition for the SLogic16U3"
+
+[dependencies]
+nusb = "=0.2.9"

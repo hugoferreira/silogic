@@ -1,0 +1,1331 @@
+use std::sync::{Arc, Weak};
+
+use crate::{
+    capture::{Capture, channel_indices},
+    decode::{Event, Protocol},
+    ui::protocol_color,
+};
+use eframe::egui::{
+    self, Align2, Color32, FontId, Mesh, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+};
+
+use silogic_controls::theme::{LINE as BORDER, MUTED, PANE_RADIUS, TEXT};
+
+const NAVIGATION_DEBOUNCE: f64 = 0.3;
+const WHEEL_DELTA: f64 = 120.0;
+const WHEEL_BASE: f64 = 2.0;
+const PHYSICAL_WHEEL_SCALE: f64 = 0.5;
+const FINE_WHEEL_SCALE: f64 = 0.1;
+const VIEW_HISTORY_CAPACITY: usize = 100;
+const CROWDED_EDGE_GAP: f32 = 2.0;
+const CROWDED_EDGE_COUNT: usize = 4;
+const GRAPH: Color32 = Color32::from_rgb(19, 19, 22);
+const LABEL_BG: Color32 = Color32::from_rgb(26, 26, 30);
+const CURSOR_BG: Color32 = Color32::from_rgb(37, 37, 41);
+const ROW_ALT: Color32 = Color32::from_rgb(23, 23, 27);
+const GRID: Color32 = Color32::from_rgb(43, 43, 48);
+const TICK: Color32 = Color32::from_rgb(85, 85, 94);
+const CHANNEL_LABELS: [&str; 16] = [
+    "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "D14",
+    "D15",
+];
+const CURSOR: Color32 = Color32::from_rgb(251, 192, 110);
+const PALETTE: [Color32; 8] = [
+    Color32::from_rgb(99, 224, 191),
+    Color32::from_rgb(116, 203, 252),
+    Color32::from_rgb(131, 175, 250),
+    Color32::from_rgb(196, 174, 254),
+    Color32::from_rgb(238, 167, 210),
+    Color32::from_rgb(239, 192, 113),
+    Color32::from_rgb(125, 218, 180),
+    Color32::from_rgb(165, 188, 207),
+];
+
+pub fn channel_color(pin: usize) -> Color32 {
+    PALETTE[pin % PALETTE.len()]
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct View {
+    pub first: f64,
+    pub span: f64,
+}
+
+pub struct Navigation {
+    pub view: View,
+    previous: Vec<View>,
+    next: Vec<View>,
+    last_gesture: Option<f64>,
+    total: usize,
+    drag: Option<(f32, f64, bool)>,
+    row_offset: f32,
+    drawing: TraceDrawing,
+    pub measuring: bool,
+    pub a: Option<usize>,
+    pub b: Option<usize>,
+    pub reveal_packet: bool,
+}
+
+impl Navigation {
+    pub fn new(total: usize) -> Self {
+        Self {
+            view: View {
+                first: 0.0,
+                span: total as f64,
+            },
+            previous: Vec::new(),
+            next: Vec::new(),
+            last_gesture: None,
+            total,
+            drag: None,
+            row_offset: 0.0,
+            drawing: TraceDrawing::default(),
+            measuring: false,
+            a: None,
+            b: None,
+            reveal_packet: false,
+        }
+    }
+
+    fn change(&mut self, first: f64, span: f64, gesture_time: Option<f64>) {
+        let total = self.total as f64;
+        let span = span.clamp(total.min(8.0), total);
+        let first = first.clamp(0.0, (total - span).max(0.0));
+        let view = View { first, span };
+        if view == self.view {
+            return;
+        }
+        if gesture_time.is_none() || self.last_gesture.is_none() {
+            if self.previous.len() == VIEW_HISTORY_CAPACITY {
+                self.previous.remove(0);
+            }
+            self.previous.push(self.view);
+            self.next.clear();
+        }
+        self.view = view;
+        self.last_gesture = gesture_time;
+    }
+
+    pub fn tick(&mut self, now: f64) {
+        if self.drag.is_none()
+            && self
+                .last_gesture
+                .is_some_and(|time| now - time > NAVIGATION_DEBOUNCE)
+        {
+            self.last_gesture = None;
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.previous.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.next.is_empty()
+    }
+    pub fn undo(&mut self) {
+        if let Some(view) = self.previous.pop() {
+            self.next.push(self.view);
+            self.view = view;
+            self.last_gesture = None;
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(view) = self.next.pop() {
+            self.previous.push(self.view);
+            self.view = view;
+            self.last_gesture = None;
+        }
+    }
+
+    pub fn fit(&mut self) {
+        self.change(0.0, self.total as f64, None);
+    }
+    pub fn pan_key(&mut self, fraction: f64) {
+        self.change(
+            self.view.first + self.view.span * fraction,
+            self.view.span,
+            None,
+        );
+    }
+
+    pub fn zoom_center(&mut self, scale: f64) {
+        self.zoom(scale, 0.5, None);
+    }
+    fn zoom(&mut self, scale: f64, anchor: f64, time: Option<f64>) {
+        let span = (self.view.span * scale).clamp((self.total as f64).min(8.0), self.total as f64);
+        self.change(
+            self.view.first + anchor * (self.view.span - span),
+            span,
+            time,
+        );
+    }
+
+    pub fn focus(&mut self, start: usize, end: usize) {
+        let center = (start as f64 + end as f64) * 0.5;
+        if start as f64 >= self.view.first && end as f64 <= self.view.first + self.view.span {
+            return;
+        }
+        let span = self.view.span.max((end - start) as f64 * 3.0);
+        self.change(center - span * 0.5, span, None);
+    }
+
+    fn mark(&mut self, pos: usize) {
+        match (self.a, self.b) {
+            (Some(_), None) => self.b = Some(pos),
+            _ => {
+                self.a = Some(pos);
+                self.b = None;
+            }
+        }
+    }
+}
+
+pub struct Annotations<'a> {
+    pub events: &'a [Event],
+    pub selected: Option<usize>,
+    pub longest_event: usize,
+    pub visible_protocols: &'a [Protocol],
+}
+
+pub fn draw(
+    ui: &mut Ui,
+    outer: Rect,
+    capture: &Arc<Capture>,
+    nav: &mut Navigation,
+    annotations: Annotations<'_>,
+) -> Option<usize> {
+    let Annotations {
+        events,
+        selected,
+        longest_event,
+        visible_protocols,
+    } = annotations;
+    let painter = ui.painter();
+    let pixels_per_point = ui.pixels_per_point();
+    nav.drawing.bind(capture);
+    let corners = egui::CornerRadius {
+        nw: 0,
+        ne: 0,
+        sw: PANE_RADIUS - 1,
+        se: PANE_RADIUS - 1,
+    };
+    painter.rect_filled(outer, corners, GRAPH);
+    let plot = Rect::from_min_max(
+        pos2(outer.left() + 133.0, outer.top() + 47.0),
+        pos2(outer.right() - 13.0, outer.bottom() - 8.0),
+    );
+    let overview = Rect::from_min_max(
+        pos2(plot.left(), outer.top() + 8.0),
+        pos2(plot.right(), outer.top() + 42.0),
+    );
+    painter.text(
+        pos2(outer.left() + 15.0, overview.center().y),
+        Align2::LEFT_CENTER,
+        "Overview",
+        FontId::proportional(11.5),
+        MUTED,
+    );
+    let overview_response =
+        ui.interact(overview, ui.id().with("overview"), Sense::click_and_drag());
+    let (now, mods, scroll, scale, pinch) = ui.input(|input| {
+        let mut scroll = egui::Vec2::ZERO;
+        let mut scale = 1.0;
+        for event in &input.events {
+            if let egui::Event::MouseWheel { unit, delta, .. } = event {
+                let points = match unit {
+                    egui::MouseWheelUnit::Point => 1.0,
+                    egui::MouseWheelUnit::Line => {
+                        scale = PHYSICAL_WHEEL_SCALE;
+                        40.0
+                    }
+                    egui::MouseWheelUnit::Page => outer.height(),
+                };
+                scroll += *delta * points;
+            }
+        }
+        (
+            input.time,
+            input.modifiers,
+            scroll,
+            scale,
+            input.zoom_delta(),
+        )
+    });
+    if (overview_response.dragged() || overview_response.clicked())
+        && let Some(pos) = overview_response.interact_pointer_pos()
+    {
+        let center = ((pos.x - overview.left()) / overview.width()).clamp(0.0, 1.0) as f64
+            * nav.total as f64;
+        nav.change(
+            center - nav.view.span / 2.0,
+            nav.view.span,
+            overview_response.dragged().then_some(now),
+        );
+    }
+    let ruler = Rect::from_min_size(plot.min, vec2(plot.width(), 25.0));
+    let trace = Rect::from_min_max(pos2(plot.left(), ruler.bottom()), plot.max);
+    let response = ui.interact(trace, ui.id().with("trace"), Sense::click_and_drag());
+    let hover_pos = response.hover_pos();
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(if nav.measuring || mods.shift {
+            egui::CursorIcon::Crosshair
+        } else {
+            egui::CursorIcon::Grab
+        });
+    }
+    if let Some(hover) = hover_pos {
+        let fraction = f64::from(((hover.x - plot.left()) / plot.width()).clamp(0.0, 1.0));
+        if mods.alt {
+            nav.row_offset -= scroll.y;
+        } else if scroll.y.abs() > scroll.x.abs() {
+            let wheel_scale = if mods.shift { FINE_WHEEL_SCALE } else { 1.0 };
+            let exponent =
+                (f64::from(-scroll.y) * wheel_scale * scale / WHEEL_DELTA).clamp(-6.0, 6.0);
+            nav.zoom(WHEEL_BASE.powf(exponent), fraction, Some(now));
+        } else if scroll.x != 0.0 {
+            let shift = f64::from(scroll.x / plot.width()) * nav.view.span;
+            nav.change(nav.view.first - shift, nav.view.span, Some(now));
+        }
+        if pinch != 1.0 {
+            nav.zoom(1.0 / f64::from(pinch), fraction, Some(now));
+        }
+    }
+    if response.drag_started()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        nav.last_gesture = None;
+        nav.drag = Some((pos.x - response.drag_delta().x, nav.view.first, mods.shift));
+    }
+    if let Some((start_x, first, marquee)) = nav.drag {
+        if response.dragged() && !marquee && !nav.measuring {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            let offset = f64::from(response.drag_delta().x / plot.width()) * nav.view.span;
+            nav.change(first - offset, nav.view.span, Some(now));
+        }
+        if response.drag_stopped() {
+            nav.drag = None;
+            if marquee
+                && let Some(pos) = response.interact_pointer_pos()
+                && (pos.x - start_x).abs() > 6.0
+            {
+                let to_sample = |x: f32| {
+                    nav.view.first
+                        + nav.view.span
+                            * f64::from(((x - plot.left()) / plot.width()).clamp(0.0, 1.0))
+                };
+                let a = to_sample(start_x);
+                let b = to_sample(pos.x);
+                nav.change(a.min(b), (a - b).abs(), None);
+            }
+        }
+    }
+    paint_overview(
+        painter,
+        overview,
+        capture,
+        nav.view,
+        pixels_per_point,
+        &mut nav.drawing,
+    );
+
+    let axis = TimeAxis {
+        view: nav.view,
+        plot,
+        samples: capture.len(),
+    };
+    let to_x = |sample| axis.x(sample);
+    let to_sample = |x| axis.sample(x);
+
+    let band_height = if visible_protocols.is_empty() {
+        0.0
+    } else {
+        19.0 * visible_protocols.len() as f32 + 4.0
+    };
+    let channel_top = trace.top() + band_height;
+    let area_height = (trace.bottom() - channel_top).max(12.0);
+    let row_height = (area_height / capture.channel_count() as f32).clamp(34.0, 67.0);
+    let limit = (row_height * capture.channel_count() as f32 - area_height).max(0.0);
+    nav.row_offset = nav.row_offset.clamp(0.0, limit);
+    if limit > 0.0 {
+        let gutter = Rect::from_min_max(
+            pos2(outer.right() - 9.0, channel_top),
+            pos2(outer.right() - 2.0, trace.bottom()),
+        );
+        let thumb_height = (gutter.height() * area_height / (area_height + limit)).max(16.0);
+        let thumb = Rect::from_min_size(
+            pos2(
+                gutter.left(),
+                gutter.top() + (gutter.height() - thumb_height) * nav.row_offset / limit,
+            ),
+            vec2(gutter.width(), thumb_height),
+        );
+        painter.rect_filled(thumb, 3, TICK);
+        let control = ui.interact(
+            gutter,
+            ui.id().with("channel scrollbar"),
+            Sense::click_and_drag(),
+        );
+        if (control.dragged() || control.clicked())
+            && let Some(pos) = control.interact_pointer_pos()
+        {
+            nav.row_offset = ((pos.y - gutter.top() - thumb_height * 0.5)
+                / (gutter.height() - thumb_height))
+                .clamp(0.0, 1.0)
+                * limit;
+        }
+    }
+
+    painter.rect_filled(
+        Rect::from_min_max(
+            pos2(outer.left() + 1.0, ruler.top()),
+            pos2(plot.left(), trace.bottom()),
+        ),
+        0,
+        LABEL_BG,
+    );
+    painter.text(
+        pos2(outer.left() + 15.0, ruler.center().y),
+        Align2::LEFT_CENTER,
+        "Channels",
+        FontId::proportional(11.5),
+        MUTED,
+    );
+    line(painter, outer.left(), plot.right(), ruler.bottom(), BORDER);
+    painter.vline(
+        plot.left(),
+        ruler.top()..=trace.bottom(),
+        Stroke::new(1.0, BORDER),
+    );
+
+    let rows_rect = Rect::from_min_max(
+        pos2(outer.left() + 1.0, channel_top),
+        pos2(plot.right(), trace.bottom()),
+    );
+    let rows = painter.with_clip_rect(rows_rect);
+    for row in 0..capture.channel_count() {
+        let y = channel_top + row as f32 * row_height - nav.row_offset;
+        if y + row_height < channel_top || y > trace.bottom() {
+            continue;
+        }
+        if row % 2 == 1 {
+            rows.rect_filled(
+                Rect::from_min_size(pos2(plot.left(), y), vec2(plot.width(), row_height)),
+                0,
+                ROW_ALT,
+            );
+        }
+        line(
+            &rows,
+            outer.left() + 1.0,
+            plot.right(),
+            y + row_height,
+            BORDER,
+        );
+    }
+    let seconds = nav.view.span / capture.rate as f64;
+    let first_seconds = nav.view.first / capture.rate as f64;
+    let step = nice_step(seconds / (plot.width() / 95.0).max(2.0) as f64);
+    let ticks = ((seconds / step).ceil() as usize + 2).min(60);
+    let first_tick = (first_seconds / step).floor() * step;
+    let grid = painter.with_clip_rect(plot);
+    for i in 0..ticks {
+        let stamp = first_tick + step * i as f64;
+        let x = to_x(stamp * capture.rate as f64);
+        if x < plot.left() - 0.2 || x > plot.right() {
+            continue;
+        }
+        grid.vline(x, ruler.bottom()..=trace.bottom(), Stroke::new(1.0, GRID));
+        grid.vline(
+            x,
+            (ruler.bottom() - 6.0)..=ruler.bottom(),
+            Stroke::new(1.0, TICK),
+        );
+        grid.text(
+            pos2(x + 4.0, ruler.center().y - 1.0),
+            Align2::LEFT_CENTER,
+            timestamp(stamp, step, seconds),
+            FontId::monospace(10.5),
+            MUTED,
+        );
+    }
+
+    let from = to_sample(plot.left());
+    let to = axis.end();
+    let traces = rows.with_clip_rect(Rect::from_min_max(
+        pos2(plot.left(), channel_top),
+        trace.max,
+    ));
+    nav.drawing.paint_traces(
+        &traces,
+        capture,
+        TraceLayout {
+            axis,
+            channel_top,
+            row_height,
+            row_offset: nav.row_offset,
+            pixels_per_point,
+        },
+    );
+    for (row, channel) in channel_indices(capture.enabled_channels).enumerate() {
+        let name = &capture.names[channel];
+        let y = channel_top + row as f32 * row_height - nav.row_offset;
+        if y + row_height < channel_top || y > trace.bottom() {
+            continue;
+        }
+        let signal = channel_color(channel);
+        let middle = y + row_height / 2.0;
+        let label = CHANNEL_LABELS[channel];
+        rows.circle_filled(pos2(outer.left() + 15.0, middle), 3.1, signal);
+        rows.text(
+            pos2(outer.left() + 25.0, middle),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::monospace(11.5),
+            MUTED,
+        );
+        if name != label {
+            let display = if name.chars().count() > 12 {
+                std::borrow::Cow::Owned(format!("{}…", name.chars().take(11).collect::<String>()))
+            } else {
+                std::borrow::Cow::Borrowed(name.as_str())
+            };
+            rows.text(
+                pos2(outer.left() + 52.0, middle),
+                Align2::LEFT_CENTER,
+                display,
+                FontId::proportional(11.5),
+                TEXT,
+            );
+        }
+    }
+
+    let mut chosen = None;
+    if band_height > 0.0 {
+        line(
+            painter,
+            outer.left() + 1.0,
+            plot.right(),
+            channel_top,
+            BORDER,
+        );
+        let start = events.partition_point(|e| e.start < from.saturating_sub(longest_event));
+        let end = events.partition_point(|e| e.start < to);
+        let stride = (end - start)
+            .div_ceil((plot.width() as usize).max(1) * 3)
+            .max(1);
+        for (i, p) in visible_protocols.iter().enumerate() {
+            let y = trace.top() + 3.0 + i as f32 * 19.0;
+            painter.text(
+                pos2(outer.left() + 15.0, y + 8.0),
+                Align2::LEFT_CENTER,
+                p.name(),
+                FontId::monospace(10.5),
+                protocol_color(*p),
+            );
+        }
+        let bubbles = painter.with_clip_rect(Rect::from_min_max(
+            trace.min,
+            pos2(trace.right(), channel_top),
+        ));
+        for index in (start..end).step_by(stride) {
+            let event = &events[index];
+            if event.end < from {
+                continue;
+            }
+            let Some(row) = visible_protocols.iter().position(|p| *p == event.protocol) else {
+                continue;
+            };
+            let y = trace.top() + 3.0 + row as f32 * 19.0;
+            let x = to_x(event.start as f64).max(plot.left());
+            let x_end = to_x(event.end as f64).min(plot.right()).max(x + 2.0);
+            let rect = Rect::from_min_max(pos2(x, y), pos2(x_end, y + 15.0));
+            let color = if event.warning {
+                CURSOR
+            } else {
+                protocol_color(event.protocol)
+            };
+            let hot = response.clicked()
+                && response
+                    .interact_pointer_pos()
+                    .is_some_and(|pos| rect.expand(1.0).contains(pos));
+            if hot && !nav.measuring {
+                chosen = Some(index);
+            }
+            let fill = if selected == Some(index) {
+                color.gamma_multiply(0.65)
+            } else {
+                color.gamma_multiply(0.23)
+            };
+            bubbles.rect_filled(rect, 3, fill);
+            if rect.width() > 13.0 {
+                bubbles.rect_stroke(
+                    rect,
+                    3,
+                    Stroke::new(1.0, color.gamma_multiply(0.48)),
+                    StrokeKind::Inside,
+                );
+                let text = if rect.width() < 28.0 {
+                    event.value.strip_prefix("0x").unwrap_or(&event.value)
+                } else {
+                    &event.value
+                };
+                if rect.width() > text.chars().count() as f32 * 5.3 {
+                    bubbles.text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        text,
+                        FontId::monospace(9.0),
+                        if selected == Some(index) { TEXT } else { color },
+                    );
+                }
+            }
+        }
+    }
+    if nav.measuring
+        && response.clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        nav.mark(to_sample(pos.x));
+    }
+    if let (Some(a), Some(b)) = (nav.a, nav.b) {
+        let (x0, x1) = (to_x(a.min(b) as f64), to_x(a.max(b) as f64));
+        grid.rect_filled(
+            Rect::from_min_max(pos2(x0, ruler.bottom()), pos2(x1, trace.bottom())),
+            0,
+            CURSOR.gamma_multiply(0.10),
+        );
+    }
+    for (value, name) in [(nav.a, "A"), (nav.b, "B")] {
+        if let Some(sample) = value {
+            let x = to_x(sample as f64);
+            grid.vline(x, ruler.top()..=trace.bottom(), Stroke::new(1.3, CURSOR));
+            grid.text(
+                pos2(x + 4.0, ruler.bottom() + 9.0),
+                Align2::LEFT_CENTER,
+                name,
+                FontId::monospace(11.0),
+                CURSOR,
+            );
+        }
+    }
+    if let Some((x, _, true)) = nav.drag
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let rect = Rect::from_two_pos(pos2(x, ruler.bottom()), pos2(pos.x, trace.bottom()));
+        grid.rect_filled(rect, 0, CURSOR.gamma_multiply(0.17));
+        grid.rect_stroke(
+            rect,
+            0,
+            Stroke::new(1.0, CURSOR.gamma_multiply(0.7)),
+            StrokeKind::Inside,
+        );
+    } else if let Some(pos) = hover_pos
+        && !response.dragged()
+    {
+        let label = duration(to_sample(pos.x) as f64 / capture.rate as f64);
+        let x = pos.x.clamp(plot.left(), plot.right());
+        grid.vline(
+            x,
+            ruler.bottom()..=trace.bottom(),
+            Stroke::new(1.0, CURSOR.gamma_multiply(0.65)),
+        );
+        let box_x = (x + 5.0).min(plot.right() - 83.0);
+        let info = Rect::from_min_size(pos2(box_x, trace.bottom() - 22.0), vec2(80.0, 19.0));
+        grid.rect_filled(info, 3, CURSOR_BG);
+        grid.text(
+            info.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::monospace(10.5),
+            CURSOR,
+        );
+    }
+    chosen
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Transition {
+    start: f32,
+    end: f32,
+    high: bool,
+}
+
+fn column_transitions(
+    buckets: &[(u16, u16)],
+    mask: u16,
+    bounds: Rect,
+    origin: f32,
+    column_width: f32,
+) -> impl Iterator<Item = Transition> + '_ {
+    let mut column = 0;
+    let mut high = buckets.first().is_some_and(|&(level, _)| level & mask != 0);
+    std::iter::from_fn(move || {
+        while let Some(&(level, activity)) = buckets.get(column) {
+            let start =
+                (origin + column as f32 * column_width).clamp(bounds.left(), bounds.right());
+            column += 1;
+            if activity & mask != 0 {
+                // A changing column has no reliable step position or duty cycle.
+                while buckets
+                    .get(column)
+                    .is_some_and(|&(_, activity)| activity & mask != 0)
+                {
+                    column += 1;
+                }
+                if let Some(&(level, _)) = buckets.get(column) {
+                    high = level & mask != 0;
+                }
+                let end = (origin + column as f32 * column_width).min(bounds.right());
+                return Some(Transition { start, end, high });
+            }
+            let next = level & mask != 0;
+            if next != high {
+                high = next;
+                return Some(Transition {
+                    start,
+                    end: start,
+                    high,
+                });
+            }
+        }
+        None
+    })
+}
+
+fn group_transitions(
+    edges: impl Iterator<Item = Transition>,
+    column_width: f32,
+    mut draw: impl FnMut(Transition, bool),
+) {
+    let mut edges = edges.peekable();
+    let band_threshold = column_width * 1.05;
+    // A fractional column grid can put equally spaced edges into bins two
+    // columns apart. Give those edges a small tolerance at the density cutoff.
+    let max_gap = (2.0 * column_width).clamp(CROWDED_EDGE_GAP, CROWDED_EDGE_GAP + 0.25);
+    while let Some(first) = edges.next() {
+        let mut short_run = [first; CROWDED_EDGE_COUNT];
+        let mut last = first;
+        let mut count = 1;
+        let mut has_band = first.end - first.start > band_threshold;
+        while let Some(next) = edges.next_if(|next| {
+            // Compare the nearest edge positions, using column centers for unresolved edges.
+            let last_mark = last.end - ((last.end - last.start) * 0.5).min(0.5);
+            let next_mark = next.start + ((next.end - next.start) * 0.5).min(0.5);
+            next_mark - last_mark <= max_gap
+        }) {
+            last = next;
+            has_band |= next.end - next.start > band_threshold;
+            if count < short_run.len() {
+                short_run[count] = next;
+            }
+            count += 1;
+        }
+        if count >= CROWDED_EDGE_COUNT || (count > 1 && has_band) {
+            draw(
+                Transition {
+                    start: first.start,
+                    ..last
+                },
+                true,
+            );
+        } else {
+            for &edge in &short_run[..count] {
+                draw(edge, false);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct TimeAxis {
+    view: View,
+    plot: Rect,
+    samples: usize,
+}
+
+impl TimeAxis {
+    fn x(self, sample: f64) -> f32 {
+        self.plot.left() + self.plot.width() * ((sample - self.view.first) / self.view.span) as f32
+    }
+
+    fn sample(self, x: f32) -> usize {
+        (self.view.first
+            + self.view.span
+                * f64::from(((x - self.plot.left()) / self.plot.width()).clamp(0.0, 1.0)))
+        .round()
+        .clamp(0.0, (self.samples - 1) as f64) as usize
+    }
+
+    fn end(self) -> usize {
+        self.sample(self.plot.right()) + 1
+    }
+
+    fn column_grid(self) -> Option<(usize, usize)> {
+        let samples_per_point = self.view.span / f64::from(self.plot.width());
+        if samples_per_point <= 5.0 {
+            return None;
+        }
+        // Keep bins in capture time so the same edges move with the trace during a pan.
+        let lower = 1usize << (samples_per_point as usize).ilog2();
+        let stride = if samples_per_point > lower as f64 * std::f64::consts::SQRT_2 {
+            lower.saturating_mul(2)
+        } else {
+            lower
+        };
+        let first = (self.view.first as usize / stride) * stride;
+        Some((first, stride))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct TraceLayout {
+    axis: TimeAxis,
+    channel_top: f32,
+    row_height: f32,
+    row_offset: f32,
+    pixels_per_point: f32,
+}
+
+#[derive(Default)]
+struct TraceDrawing {
+    capture: Weak<Capture>,
+    layout: Option<TraceLayout>,
+    overview_layout: Option<(Rect, f32)>,
+    traces: Arc<Mesh>,
+    overview: Arc<Mesh>,
+    columns: Vec<(u16, u16)>,
+}
+
+impl TraceDrawing {
+    fn bind(&mut self, capture: &Arc<Capture>) {
+        if !std::ptr::eq(self.capture.as_ptr(), Arc::as_ptr(capture)) {
+            self.capture = Arc::downgrade(capture);
+            self.layout = None;
+            self.overview_layout = None;
+        }
+    }
+
+    fn paint_traces(&mut self, painter: &Painter, capture: &Capture, layout: TraceLayout) {
+        if self.layout != Some(layout) {
+            self.layout = Some(layout);
+            let TraceLayout {
+                axis,
+                channel_top,
+                row_height,
+                row_offset,
+                pixels_per_point,
+            } = layout;
+            let mut batch = StrokeBatch::new(&mut self.traces, pixels_per_point);
+            self.columns.clear();
+            let first = axis.sample(axis.plot.left());
+            let end = axis.end();
+            let columns = axis.column_grid().map(|(start, stride)| {
+                self.columns.reserve((end - start).div_ceil(stride));
+                for sample in (start..end).step_by(stride) {
+                    self.columns.push(
+                        capture.bucket(sample.max(first), sample.saturating_add(stride).min(end)),
+                    );
+                }
+                let width = (stride as f64 * f64::from(axis.plot.width()) / axis.view.span) as f32;
+                (axis.x(start as f64), width)
+            });
+
+            for (row, channel) in channel_indices(capture.enabled_channels).enumerate() {
+                let y = channel_top + row as f32 * row_height - row_offset;
+                if y + row_height < channel_top || y > axis.plot.bottom() {
+                    continue;
+                }
+                let height = (row_height * 0.42).clamp(13.0, 22.0);
+                let high = y + (row_height - height) * 0.5;
+                let bounds = Rect::from_min_max(
+                    pos2(axis.plot.left(), high),
+                    pos2(axis.plot.right(), high + height),
+                );
+                let color = channel_color(channel);
+                let mask = 1 << channel;
+                if let Some((origin, column_width)) = columns {
+                    let initial = self
+                        .columns
+                        .first()
+                        .is_some_and(|&(level, _)| level & mask != 0);
+                    batch.trace(
+                        bounds,
+                        color,
+                        1.15,
+                        initial,
+                        column_width,
+                        column_transitions(&self.columns, mask, bounds, origin, column_width),
+                    );
+                } else {
+                    let mut at = first;
+                    let initial = capture.bit(at, channel);
+                    let mut high = initial;
+                    let edges = std::iter::from_fn(|| {
+                        at = capture.next_change_before(at, mask, end)?;
+                        high = !high;
+                        let x = axis.x(at as f64).min(axis.plot.right());
+                        Some(Transition {
+                            start: x,
+                            end: x,
+                            high,
+                        })
+                    });
+                    batch.trace(bounds, color, 1.45, initial, 1.0, edges);
+                }
+            }
+        }
+        painter.add(egui::Shape::Mesh(self.traces.clone()));
+    }
+
+    fn paint_overview_marks(
+        &mut self,
+        painter: &Painter,
+        rect: Rect,
+        capture: &Capture,
+        pixels_per_point: f32,
+    ) {
+        if self.overview_layout != Some((rect, pixels_per_point)) {
+            self.overview_layout = Some((rect, pixels_per_point));
+            let mut batch = StrokeBatch::new(&mut self.overview, pixels_per_point);
+            let blocks = (rect.width() / 3.0).clamp(10.0, 300.0) as usize;
+            let total = capture.len() as u128;
+            let step = rect.width() / blocks as f32;
+            let color = PALETTE[0].gamma_multiply(0.63);
+            let center = rect.center().y;
+            for block in 0..blocks {
+                let start = (total * block as u128 / blocks as u128) as usize;
+                let end = ((total * (block + 1) as u128 / blocks as u128) as usize)
+                    .saturating_add(1)
+                    .min(capture.len());
+                let activity = capture.overview_activity(start, end);
+                if activity != 0 {
+                    let x = rect.left() + block as f32 * step;
+                    let half = 2.0 + activity.count_ones().min(12) as f32 * 0.95;
+                    batch.vertical(x, center - half, center + half, 1.5, color);
+                }
+            }
+        }
+        painter.add(egui::Shape::Mesh(self.overview.clone()));
+    }
+}
+
+/// Batch the waveform into quads, with horizontal edge coverage where it moves.
+struct StrokeBatch<'a> {
+    mesh: &'a mut Mesh,
+    pixels_per_point: f32,
+}
+
+impl<'a> StrokeBatch<'a> {
+    fn new(mesh: &'a mut Arc<Mesh>, pixels_per_point: f32) -> Self {
+        let mesh = Arc::make_mut(mesh);
+        mesh.vertices.clear();
+        mesh.indices.clear();
+        Self {
+            mesh,
+            pixels_per_point,
+        }
+    }
+
+    fn snap(&self, position: f32) -> f32 {
+        (position * self.pixels_per_point).round() / self.pixels_per_point
+    }
+
+    fn painted_width(&self, width: f32) -> f32 {
+        (width * self.pixels_per_point).round().max(1.0) / self.pixels_per_point
+    }
+
+    fn horizontal(&mut self, start: f32, end: f32, y: f32, width: f32, color: Color32) {
+        let (start, end) = (self.snap(start), self.snap(end));
+        if start < end {
+            let top = self.snap(y - width * 0.5);
+            self.mesh.add_colored_rect(
+                Rect::from_min_max(pos2(start, top), pos2(end, top + width)),
+                color,
+            );
+        }
+    }
+
+    fn vertical(&mut self, x: f32, top: f32, bottom: f32, width: f32, color: Color32) {
+        let width = self.painted_width(width);
+        let left = self.snap(x - width * 0.5);
+        self.mesh.add_colored_rect(
+            Rect::from_min_max(
+                pos2(left, self.snap(top)),
+                pos2(left + width, self.snap(bottom)),
+            ),
+            color,
+        );
+    }
+
+    fn subpixel_rect(&mut self, rect: Rect, color: Color32) {
+        let fringe = 0.5 / self.pixels_per_point;
+        let right = rect.right().max(rect.left() + 2.0 * fringe);
+        let first = self.mesh.vertices.len() as u32;
+        for (x, tint) in [
+            (rect.left() - fringe, Color32::TRANSPARENT),
+            (rect.left() + fringe, color),
+            (right - fringe, color),
+            (right + fringe, Color32::TRANSPARENT),
+        ] {
+            self.mesh.colored_vertex(pos2(x, rect.top()), tint);
+            self.mesh.colored_vertex(pos2(x, rect.bottom()), tint);
+        }
+        for start in (first..first + 6).step_by(2) {
+            self.mesh.add_triangle(start, start + 1, start + 2);
+            self.mesh.add_triangle(start + 1, start + 2, start + 3);
+        }
+    }
+
+    fn trace(
+        &mut self,
+        bounds: Rect,
+        color: Color32,
+        width: f32,
+        initial_high: bool,
+        column_width: f32,
+        edges: impl Iterator<Item = Transition>,
+    ) {
+        let width = self.painted_width(width);
+        let y_for = |high| if high { bounds.top() } else { bounds.bottom() };
+        let mut y = y_for(initial_high);
+        let mut left = bounds.left();
+        group_transitions(edges, column_width, |edge, crowded| {
+            let next = y_for(edge.high);
+            if crowded || edge.end - edge.start > column_width * 1.05 {
+                self.horizontal(left, edge.start, y, width, color);
+                self.subpixel_rect(
+                    Rect::from_min_max(
+                        pos2(edge.start, self.snap(bounds.top())),
+                        pos2(edge.end, self.snap(bounds.bottom())),
+                    ),
+                    color.gamma_multiply(0.36),
+                );
+                left = edge.end;
+            } else {
+                let x = (edge.start + edge.end) * 0.5;
+                if next != y {
+                    self.horizontal(left, x, y, width, color);
+                    self.subpixel_rect(
+                        Rect::from_min_max(
+                            pos2(x - width * 0.5, self.snap(bounds.top() - width * 0.5)),
+                            pos2(x + width * 0.5, self.snap(bounds.bottom() + width * 0.5)),
+                        ),
+                        color,
+                    );
+                    left = x;
+                } else if edge.end > edge.start {
+                    // Keep isolated pulses that are narrower than one column visible.
+                    let half = self.painted_width(1.0) * 0.5;
+                    self.subpixel_rect(
+                        Rect::from_min_max(
+                            pos2(x - half, self.snap(bounds.top())),
+                            pos2(x + half, self.snap(bounds.bottom())),
+                        ),
+                        color.gamma_multiply(0.63),
+                    );
+                }
+            }
+            y = next;
+        });
+        self.horizontal(left, bounds.right(), y, width, color);
+    }
+}
+
+fn paint_overview(
+    painter: &Painter,
+    rect: Rect,
+    capture: &Capture,
+    view: View,
+    pixels_per_point: f32,
+    drawing: &mut TraceDrawing,
+) {
+    painter.rect_filled(rect, 4, LABEL_BG);
+    drawing.paint_overview_marks(painter, rect, capture, pixels_per_point);
+    let total = capture.len();
+    let start = rect.left() + rect.width() * (view.first / total as f64) as f32;
+    let end = rect.left() + rect.width() * ((view.first + view.span) / total as f64) as f32;
+    let lens = Rect::from_min_max(
+        pos2(start, rect.top()),
+        pos2(end.max(start + 3.0).min(rect.right()), rect.bottom()),
+    );
+    painter.rect_filled(lens, 3, PALETTE[0].gamma_multiply(0.09));
+    painter.rect_stroke(
+        lens,
+        3,
+        Stroke::new(1.0, PALETTE[0].gamma_multiply(0.66)),
+        StrokeKind::Inside,
+    );
+    for x in [lens.left() + 2.0, lens.right() - 2.0] {
+        painter.vline(
+            x,
+            (lens.center().y - 5.0)..=(lens.center().y + 5.0),
+            Stroke::new(1.0, PALETTE[0]),
+        );
+    }
+}
+
+fn line(painter: &Painter, min: f32, max: f32, y: f32, color: Color32) {
+    painter.hline(min..=max, y, Stroke::new(1.0, color));
+}
+fn nice_step(value: f64) -> f64 {
+    let exp = 10_f64.powf(value.log10().floor());
+    let n = value / exp;
+    exp * if n <= 1.0 {
+        1.0
+    } else if n <= 2.0 {
+        2.0
+    } else if n <= 5.0 {
+        5.0
+    } else {
+        10.0
+    }
+}
+fn timestamp(value: f64, step: f64, span: f64) -> String {
+    let (scale, unit) = time_unit(span);
+    let digits = (-(step * scale).log10().floor()).clamp(0.0, 4.0) as usize;
+    format!("{:.*} {unit}", digits, value * scale)
+}
+fn time_unit(seconds: f64) -> (f64, &'static str) {
+    if seconds >= 1.0 {
+        (1.0, "s")
+    } else if seconds >= 0.001 {
+        (1000.0, "ms")
+    } else if seconds >= 0.000001 {
+        (1_000_000.0, "µs")
+    } else {
+        (1_000_000_000.0, "ns")
+    }
+}
+pub fn duration(seconds: f64) -> String {
+    if seconds == 0.0 {
+        return "0.000 ms".into();
+    }
+    let (scale, unit) = time_unit(seconds);
+    format!("{:.3} {unit}", seconds * scale)
+}
+pub fn rate(hz: u64) -> String {
+    if hz >= 1_000_000 {
+        format!("{} MHz", hz as f64 / 1e6)
+    } else if hz >= 1000 {
+        format!("{} kHz", hz as f64 / 1000.0)
+    } else {
+        format!("{hz} Hz")
+    }
+}
+pub fn grouped(value: usize) -> String {
+    let text = value.to_string();
+    let mut out = String::new();
+    for (i, digit) in text.chars().enumerate() {
+        if i > 0 && (text.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dense_edges_move_with_fractional_pans() {
+        let bounds = Rect::from_min_size(pos2(0.0, 0.0), vec2(32.0, 15.0));
+        let trace = |first| {
+            let axis = TimeAxis {
+                view: View { first, span: 256.0 },
+                plot: bounds,
+                samples: 1024,
+            };
+            let (start, stride) = axis.column_grid().unwrap();
+            assert_eq!((start, stride), (0, 8));
+            let width = axis.x(stride as f64) - axis.x(0.0);
+            let buckets = [(0, 0), (0, 0), (1, 0), (1, 0)];
+            let mut mesh = Arc::new(Mesh::default());
+            StrokeBatch::new(&mut mesh, 2.0).trace(
+                bounds,
+                Color32::WHITE,
+                1.0,
+                false,
+                width,
+                column_transitions(&buckets, 1, bounds, axis.x(start as f64), width),
+            );
+            // The first four vertices belong to the low plateau. The next one
+            // is the leading edge of the transition's antialiasing fringe.
+            mesh.vertices[4].pos.x
+        };
+        assert!((trace(0.0) - trace(0.8) - 0.10).abs() < 0.001);
+    }
+
+    #[test]
+    fn cached_strokes_follow_pan_and_changes_of_capture() {
+        let make_capture = |samples: Vec<u16>| {
+            Arc::new(Capture::new(
+                "Input".into(),
+                1_000_000,
+                vec!["D0".into()],
+                samples,
+            ))
+        };
+        let capture = make_capture((0..256).map(|index| u16::from(index >= 64)).collect());
+        let low = make_capture(vec![0; capture.len()]);
+        let ctx = egui::Context::default();
+        let plot = Rect::from_min_max(pos2(10.0, 10.0), pos2(170.0, 90.0));
+        let input = egui::RawInput {
+            screen_rect: Some(plot.expand(10.0)),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let mut drawing = TraceDrawing::default();
+            let mut layout = TraceLayout {
+                axis: TimeAxis {
+                    view: View {
+                        first: 0.0,
+                        span: 128.0,
+                    },
+                    plot,
+                    samples: capture.len(),
+                },
+                channel_top: plot.top(),
+                row_height: 40.0,
+                row_offset: 0.0,
+                pixels_per_point: 2.0,
+            };
+            drawing.bind(&capture);
+            drawing.paint_traces(ui.painter(), &capture, layout);
+            let crosses_edge = drawing.traces.clone();
+            drawing.paint_traces(ui.painter(), &capture, layout);
+            assert!(Arc::ptr_eq(&crosses_edge, &drawing.traces));
+
+            layout.axis.view.first = 128.0;
+            drawing.paint_traces(ui.painter(), &capture, layout);
+            let high_bounds = drawing.traces.calc_bounds();
+            assert_eq!(drawing.traces.vertices.len(), 4);
+
+            drawing.bind(&low);
+            drawing.paint_traces(ui.painter(), &low, layout);
+            assert_ne!(drawing.traces.calc_bounds(), high_bounds);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn crowded_clock_columns_group_without_hiding_nearby_data_pulses() {
+        let samples = (0..256)
+            .map(|index| {
+                let clock = (16..112).contains(&index) && (index - 16) / 12 % 2 == 0;
+                let data = (37..39).contains(&index) || (108..144).contains(&index);
+                u16::from(clock) | (u16::from(data) << 1)
+            })
+            .collect::<Vec<_>>();
+        let capture = Capture::new(
+            "Clock and data".into(),
+            1_000_000,
+            vec!["Clock".into(), "Data".into()],
+            samples,
+        );
+        let bounds = Rect::from_min_max(pos2(0.0, 0.0), pos2(32.0, 15.0));
+        let buckets = (0..32)
+            .map(|column| capture.bucket(column * 8, (column + 1) * 8))
+            .collect::<Vec<_>>();
+        let group = |mask| {
+            let mut visible = Vec::new();
+            group_transitions(
+                column_transitions(&buckets, mask, bounds, bounds.left(), 1.0),
+                1.0,
+                |edge, crowded| visible.push((edge, crowded)),
+            );
+            visible
+        };
+        let clock = group(1);
+        assert_eq!(
+            clock,
+            vec![(
+                Transition {
+                    start: 2.0,
+                    end: 13.0,
+                    high: false
+                },
+                true
+            )]
+        );
+        let data = group(2);
+        assert_eq!(
+            data,
+            vec![
+                (
+                    Transition {
+                        start: 4.0,
+                        end: 5.0,
+                        high: false
+                    },
+                    false
+                ),
+                (
+                    Transition {
+                        start: 13.0,
+                        end: 14.0,
+                        high: true
+                    },
+                    false
+                ),
+                (
+                    Transition {
+                        start: 18.0,
+                        end: 18.0,
+                        high: false
+                    },
+                    false
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn zooming_in_reveals_individual_edges_inside_a_crowded_run() {
+        let groups = |scale| {
+            let mut visible = Vec::new();
+            let edges = (0..6).map(|index| {
+                let x = index as f32 * scale;
+                Transition {
+                    start: x,
+                    end: x,
+                    high: index % 2 == 0,
+                }
+            });
+            group_transitions(edges, 1.0, |edge, crowded| visible.push((edge, crowded)));
+            visible
+        };
+        assert_eq!(
+            groups(1.5),
+            vec![(
+                Transition {
+                    start: 0.0,
+                    end: 7.5,
+                    high: false
+                },
+                true
+            )]
+        );
+        let spread_out = groups(3.0);
+        assert_eq!(spread_out.len(), 6);
+        assert!(spread_out.iter().all(|&(_, crowded)| !crowded));
+    }
+
+    #[test]
+    fn wheel_zoom_keeps_anchor_and_coalesces_history() {
+        let mut n = Navigation::new(48000);
+        n.zoom(0.5, 0.75, Some(1.0));
+        n.zoom(0.5, 0.75, Some(1.1));
+        assert_eq!(n.view.first + 0.75 * n.view.span, 36000.0);
+        n.undo();
+        assert_eq!(n.view.span, 48000.0);
+        n.redo();
+        assert_eq!(n.view.span, 12000.0);
+        n.tick(2.0);
+        n.pan_key(-0.15);
+        n.undo();
+        assert_eq!(n.view.first, 27000.0);
+    }
+}

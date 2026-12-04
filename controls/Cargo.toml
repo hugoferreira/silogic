@@ -1,0 +1,8 @@
+[package]
+name = "silogic-controls"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+logicraft-ui = { path = "../logicraft-ui" }
+egui = { version = "=0.36.2", default-features = false }
