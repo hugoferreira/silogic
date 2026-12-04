@@ -1,10 +1,10 @@
-use super::{App, Message, Panel};
+use super::{App, Message, Panel, analysis::Comparison};
 use crate::{
     capture::{self, Capture, CaptureError},
     decode,
     device::{self, CaptureMode, Device, Phase, continuous},
     library::{self, Entry},
-    session::{self, Session},
+    session::{self, Workspace},
     waveform::Navigation,
 };
 use eframe::egui::{Context, Label, RichText, Ui};
@@ -52,7 +52,7 @@ pub(super) struct LoadedCapture {
     new_entry: Option<Entry>,
     status: String,
     interrupted: bool,
-    session: Option<Box<Session>>,
+    session: Option<Box<Workspace>>,
 }
 
 impl App {
@@ -338,7 +338,7 @@ impl App {
         capture: Arc<Capture>,
         source: CaptureSource,
         status: impl Into<String>,
-        session: Option<Box<Session>>,
+        session: Option<Box<Workspace>>,
     ) {
         self.wave_tools.reset();
         self.nav = Navigation::new(capture.len());
@@ -350,8 +350,10 @@ impl App {
             CaptureSource::History(index) => self.library.history[index].decoders.clone(),
         };
         if let Some(state) = session {
-            self.nav.restore(state.view, state.layout, state.markers);
-            self.decoders = state.decoders;
+            self.decoders = state.primary.restore(&mut self.nav);
+            self.comparison = state
+                .reference
+                .map(|reference| Box::new(Comparison::from(reference)));
             self.panel = Panel::Inspect;
         }
         self.search.clear();

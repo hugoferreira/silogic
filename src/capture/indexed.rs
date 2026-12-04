@@ -273,12 +273,10 @@ struct Cache {
 }
 
 impl Recording {
-    pub(super) fn open(mut file: File, base: u64) -> io::Result<(Self, u64, u16)> {
-        let file_len = file
-            .metadata()?
-            .len()
-            .checked_sub(base)
-            .ok_or_else(|| invalid("Invalid recording offset"))?;
+    pub(super) fn open(mut file: File, base: u64, file_len: u64) -> io::Result<(Self, u64, u16)> {
+        if file_len < HEADER_BYTES {
+            return Err(invalid("Incomplete recording header"));
+        }
         let mut header = [0; HEADER_BYTES as usize];
         file.read_exact(&mut header)?;
         let rate = u64::from_le_bytes(header[8..16].try_into().unwrap());

@@ -2,7 +2,7 @@ use super::{App, Message, child};
 use crate::{
     capture::{self, Capture, channel_indices},
     library,
-    session::{self, Bookmark, Bus, Radix, Session},
+    session::{self, Bookmark, Bus, Radix, Reference, Session, Workspace},
     waveform::{self, Annotations, Navigation},
 };
 use eframe::egui::{self, Context, Rect, RichText, ScrollArea, TextEdit, Ui, vec2};
@@ -16,6 +16,20 @@ pub(super) struct Comparison {
     capture: Arc<Capture>,
     nav: Navigation,
     linked: bool,
+    decoders: Vec<crate::decode::Decoder>,
+}
+
+impl From<Reference> for Comparison {
+    fn from(reference: Reference) -> Self {
+        let mut nav = Navigation::new(reference.capture.len());
+        let decoders = reference.state.restore(&mut nav);
+        Self {
+            capture: reference.capture,
+            nav,
+            linked: reference.linked,
+            decoders,
+        }
+    }
 }
 
 impl App {
@@ -27,12 +41,13 @@ impl App {
         else {
             return;
         };
-        let state = Session {
-            title: self.capture.title.clone(),
-            layout: self.nav.layout.clone(),
-            view: self.nav.view,
-            markers: [self.nav.a, self.nav.b],
-            decoders: self.decoders.clone(),
+        let state = Workspace {
+            primary: Session::snapshot(&self.capture, &self.nav, &self.decoders),
+            reference: self.comparison.as_ref().map(|reference| Reference {
+                capture: reference.capture.clone(),
+                state: Session::snapshot(&reference.capture, &reference.nav, &reference.decoders),
+                linked: reference.linked,
+            }),
         };
         let capture = self.capture.clone();
         self.report("Saving analysis session…", false);
@@ -61,19 +76,18 @@ impl App {
                 .is_some_and(|ext| ext.eq_ignore_ascii_case(session::EXTENSION))
             {
                 session::open(&path).map(|(capture, state)| {
-                    let mut nav = Navigation::new(capture.len());
-                    nav.restore(state.view, state.layout, state.markers);
-                    Comparison {
+                    Comparison::from(Reference {
                         capture,
-                        nav,
+                        state: state.primary,
                         linked: false,
-                    }
+                    })
                 })
             } else {
                 capture::open(&path).map(|capture| Comparison {
                     nav: Navigation::new(capture.len()),
                     capture,
                     linked: false,
+                    decoders: Vec::new(),
                 })
             };
             Message::Compared(result.map(Box::new))
@@ -110,11 +124,11 @@ impl App {
         let canvas = Rect::from_min_max(egui::pos2(bounds.left(), bar.bottom()), bounds.max);
         reference.nav.tick(ui.input(|input| input.time));
         if reference.linked {
-            reference.nav.synchronize(
-                self.nav
-                    .view
-                    .at_rate(self.capture.rate, reference.capture.rate),
-            );
+            reference.nav.synchronize(self.nav.align_view(
+                &self.capture,
+                &reference.nav,
+                &reference.capture,
+            ));
         }
         let before = reference.nav.view;
         child(ui, canvas, "reference trace", |ui| {
@@ -132,12 +146,11 @@ impl App {
             );
         });
         if reference.linked && reference.nav.view != before {
-            self.nav.set_view(
-                reference
-                    .nav
-                    .view
-                    .at_rate(reference.capture.rate, self.capture.rate),
-            );
+            self.nav.set_view(reference.nav.align_view(
+                &reference.capture,
+                &self.nav,
+                &self.capture,
+            ));
         }
         if close {
             self.comparison = None;

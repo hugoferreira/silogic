@@ -233,6 +233,14 @@ impl Navigation {
         if sample < origin { -seconds } else { seconds }
     }
 
+    pub fn align_view(&self, capture: &Capture, other: &Self, other_capture: &Capture) -> View {
+        let mut view = self.view;
+        view.first -= self.time_origin(capture) as f64;
+        let mut view = view.at_rate(capture.rate, other_capture.rate);
+        view.first += other.time_origin(other_capture) as f64;
+        view
+    }
+
     pub fn restore(&mut self, view: View, layout: Layout, markers: [Option<usize>; 2]) {
         if view.first.is_finite() && view.span.is_finite() {
             self.change(view.first, view.span, None);
@@ -765,8 +773,14 @@ pub fn draw(
         } else {
             (4.0, Align2::LEFT_TOP)
         };
+        let near_timing_marker = nav
+            .a
+            .into_iter()
+            .chain(nav.b)
+            .any(|mark| (to_x(mark as f64) - x).abs() < 60.0);
+        let y = ruler.bottom() + if near_timing_marker { 16.0 } else { 3.0 };
         grid.text(
-            pos2(x + offset, ruler.bottom() + 3.0),
+            pos2(x + offset, y),
             anchor,
             "Trigger",
             FontId::proportional(11.0),

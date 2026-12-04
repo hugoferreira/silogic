@@ -544,18 +544,27 @@ pub fn open(path: &Path) -> Result<Arc<Capture>, String> {
     {
         read_sigrok(file, filename)?
     } else {
-        open_native(file, filename, 0).map_err(|e| e.to_string())?
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        open_native(file, filename, 0..size).map_err(|e| e.to_string())?
     };
     Ok(Arc::new(capture))
 }
 
-pub fn open_native(mut file: File, title: String, base: u64) -> std::io::Result<Capture> {
+pub fn open_native(mut file: File, title: String, range: Range<u64>) -> std::io::Result<Capture> {
+    if range.end.saturating_sub(range.start) < 25 || range.end > file.metadata()?.len() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Invalid native capture extent",
+        ));
+    }
+    let base = range.start;
+    let size = range.end - base;
     let mut magic = [0; 8];
     file.seek(std::io::SeekFrom::Start(base))?;
     file.read_exact(&mut magic)?;
     file.seek(std::io::SeekFrom::Start(base))?;
     if magic == indexed::MAGIC {
-        let (recording, rate, enabled_channels) = indexed::Recording::open(file, base)?;
+        let (recording, rate, enabled_channels) = indexed::Recording::open(file, base, size)?;
         Ok(Capture {
             title,
             rate,
@@ -565,11 +574,11 @@ pub fn open_native(mut file: File, title: String, base: u64) -> std::io::Result<
             data: Data::Disk(Arc::new(recording)),
         })
     } else {
-        read_native(file, title)
+        read_native(file.take(size), title)
     }
 }
 
-fn read_native(file: File, title: String) -> std::io::Result<Capture> {
+fn read_native(file: impl Read, title: String) -> std::io::Result<Capture> {
     use std::io::{Error, ErrorKind};
     let mut r = BufReader::new(file);
     let mut header = [0; 25];
