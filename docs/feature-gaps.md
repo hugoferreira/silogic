@@ -55,7 +55,7 @@ Full HDL trace viewing is a separate milestone. To import VCD or FST faithfully,
 
 Use **File → Export waveform as VCD**. Export runs in the background, walks changes in the packed or indexed capture, and replaces the destination after a successful write. It uses the coarsest VCD time unit that represents the sample period exactly, with rounding to the nearest picosecond when necessary. Channel labels are made unique and VCD-compatible.
 
-Simulated captures cover sparse inputs, simultaneous transitions, all three packed widths, indexed block boundaries, and corrupted blocks. GTKWave's VCD-to-FST and FST-to-VCD tools preserved the fixture's signals, timing, and final timestamp. A direct PulseView round trip and export progress or cancellation for very large traces remain open.
+Simulated captures cover sparse inputs, simultaneous transitions, all three packed widths, indexed block boundaries, and corrupted blocks. GTKWave's VCD-to-FST and FST-to-VCD tools preserved the fixture's signals, timing, and final timestamp. The review added progress, cancellation from **File**, and a test that preserves an existing destination on cancellation. Exact timebases use integer multiplication per transition, and exports reject timelines beyond the 64-bit timestamp range. A direct PulseView round trip remains open.
 
 ### 2. Trigger marker and jump
 

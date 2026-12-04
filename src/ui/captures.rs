@@ -403,19 +403,37 @@ impl App {
             return;
         };
         let capture = self.capture.clone();
-        self.exporting_vcd = true;
+        let progress = Arc::new(capture::vcd::ExportProgress::new(capture.len()));
+        self.exporting_vcd = Some(progress.clone());
         let aliases = self.nav.layout.aliases.clone();
         self.report("Exporting VCD waveform…", false);
         self.worker(ctx, move || {
-            Message::VcdExported(library::write_atomic(&path, |file| {
+            let mut cancelled = false;
+            let result = library::write_atomic(&path, |file| {
                 let capture = capture
                     .background_reader()
                     .map_err(|error| error.to_string())?;
                 let mut writer = BufWriter::with_capacity(64 * 1024, file);
-                capture::vcd::write(&capture, &aliases, &mut writer)
+                capture::vcd::write(&capture, &aliases, &mut writer, Some(&progress))
                     .and_then(|()| writer.flush())
-                    .map_err(|error| error.to_string())
-            }))
+                    .and_then(|()| {
+                        if progress.cancelled() {
+                            Err(std::io::ErrorKind::Interrupted.into())
+                        } else {
+                            Ok(())
+                        }
+                    })
+                    .map_err(|error| {
+                        cancelled =
+                            progress.cancelled() && error.kind() == std::io::ErrorKind::Interrupted;
+                        error.to_string()
+                    })
+            });
+            Message::VcdExported(if cancelled {
+                Ok(false)
+            } else {
+                result.map(|()| true)
+            })
         });
     }
 }

@@ -51,7 +51,7 @@ enum Message {
     CapturePhase(Phase),
     Decode(u64, Result<(Vec<Event>, bool), String>),
     Saved(Result<String, String>),
-    VcdExported(Result<(), String>),
+    VcdExported(Result<bool, String>),
     WaveResult(wave_tools::Completed),
     Compared(Result<Box<analysis::Comparison>, String>),
 }
@@ -82,7 +82,7 @@ pub struct App {
     device_info_open: bool,
     scan_running: bool,
     capture_job: CaptureJob,
-    exporting_vcd: bool,
+    exporting_vcd: Option<Arc<capture::vcd::ExportProgress>>,
     wave_tools: wave_tools::Tools,
     layout_open: bool,
     comparison: Option<Box<analysis::Comparison>>,
@@ -153,7 +153,7 @@ impl App {
             device_info_open: false,
             scan_running: false,
             capture_job: CaptureJob::Idle,
-            exporting_vcd: false,
+            exporting_vcd: None,
             wave_tools: wave_tools::Tools::default(),
             layout_open: false,
             comparison: None,
@@ -283,9 +283,10 @@ impl App {
                     Err(error) => self.report(error, true),
                 },
                 Message::VcdExported(result) => {
-                    self.exporting_vcd = false;
+                    self.exporting_vcd = None;
                     match result {
-                        Ok(()) => self.report("VCD waveform exported", false),
+                        Ok(true) => self.report("VCD waveform exported", false),
+                        Ok(false) => self.report("VCD export cancelled", false),
                         Err(error) => self.report(format!("VCD export failed. {error}"), true),
                     }
                 }
@@ -351,9 +352,16 @@ impl App {
                         ui.close();
                         self.save_capture(&ctx);
                     }
-                    if ui
-                        .add_enabled(
-                            !self.exporting_vcd,
+                    if let Some(progress) = &self.exporting_vcd {
+                        if ui
+                            .add_enabled(!progress.cancelled(), Command::new("Cancel VCD export"))
+                            .clicked()
+                        {
+                            progress.cancel();
+                            ui.close();
+                        }
+                    } else if ui
+                        .add(
                             Command::new("Export waveform as VCD…")
                                 .icon(Icon::Download)
                                 .appearance(Appearance::Quiet),
@@ -1024,8 +1032,19 @@ impl App {
                     ui.painter().circle_filled(dot.center(), 2.6, tint);
 
                     if !self.recording_footer(ui) {
+                        let exporting = self.exporting_vcd.as_ref().map(|progress| {
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(100));
+                            if progress.cancelled() {
+                                "Cancelling VCD export…".to_owned()
+                            } else {
+                                format!("Exporting VCD waveform · {}%", progress.percent().min(99))
+                            }
+                        });
                         let status = read_error.as_deref().unwrap_or_else(|| {
-                            if self.truncated && !self.error && !self.capture_job.busy() {
+                            if let Some(status) = exporting.as_deref() {
+                                status
+                            } else if self.truncated && !self.error && !self.capture_job.busy() {
                                 "Packet view capped · use Decode range to inspect later traffic"
                             } else {
                                 &self.status
