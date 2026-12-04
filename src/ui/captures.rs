@@ -196,7 +196,12 @@ impl App {
         else {
             return false;
         };
-        ui.ctx().request_repaint_after(continuous::USAGE_INTERVAL);
+        let repaint_interval = if *phase == Some(Phase::Recording) && !progress.has_preview() {
+            std::time::Duration::from_millis(25)
+        } else {
+            continuous::USAGE_INTERVAL
+        };
+        ui.ctx().request_repaint_after(repaint_interval);
         let usage = progress.usage();
         let status = match phase {
             Some(Phase::Finishing) => "Saving recording",

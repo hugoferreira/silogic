@@ -66,6 +66,16 @@ impl Progress {
         self.preview.lock().unwrap().clone()
     }
 
+    pub fn has_preview(&self) -> bool {
+        self.preview.lock().unwrap().is_some()
+    }
+
+    fn publish_preview(&self, live: &mut preview::Rolling) {
+        if let Some(snapshot) = live.snapshot() {
+            *self.preview.lock().unwrap() = Some(Arc::new(snapshot));
+        }
+    }
+
     fn report(&self, usage: WriterUsage) {
         *self.writer.lock().unwrap() = usage;
     }
@@ -162,9 +172,10 @@ fn pipe(
             let mut fault = None;
             let mut next_report = Instant::now() + USAGE_INTERVAL;
             let mut live = preview::Rolling::new(progress.rate, writer.inputs());
+            let mut waiting_for_first_block = true;
             loop {
                 let remaining = next_report.saturating_duration_since(Instant::now());
-                match queued.recv_timeout(remaining) {
+                let wrote_block = match queued.recv_timeout(remaining) {
                     Ok(mut buffer) => {
                         if let Err(error) =
                             writer.push_with_summaries(&buffer.samples, |count, summary| {
@@ -176,21 +187,21 @@ fn pipe(
                         }
                         buffer.clear();
                         let _ = recycle.try_send(buffer);
+                        true
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => false,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
+                };
                 let now = Instant::now();
-                if now >= next_report {
+                if now >= next_report || (waiting_for_first_block && wrote_block) {
                     progress.report(writer.usage());
-                    if let Some(snapshot) = live.snapshot() {
-                        *progress.preview.lock().unwrap() = Some(Arc::new(snapshot));
-                    }
+                    progress.publish_preview(&mut live);
+                    waiting_for_first_block &= !wrote_block;
                     next_report = now + USAGE_INTERVAL;
                 }
             }
-            if let Some(snapshot) = live.snapshot() {
-                *progress.preview.lock().unwrap() = Some(Arc::new(snapshot));
+            if fault.is_none() {
+                progress.publish_preview(&mut live);
             }
             drop(queued);
             let result = writer.finish(was_interrupted.load(Ordering::Acquire), fault, |usage| {
@@ -386,21 +397,32 @@ mod tests {
     fn live_preview_records_on_connected_analyzer() {
         let devices = super::super::scan().unwrap();
         let device = devices.first().expect("Connect an SLogic16U3");
+        verify_on_analyzer(device, 0x000f, 5);
+        verify_on_analyzer(device, 0xffff, 100);
+    }
+
+    fn verify_on_analyzer(device: &Device, inputs: u16, requested_rate: u64) {
         let mut settings = Settings {
-            enabled_channels: 0x000f,
+            enabled_channels: inputs,
             mode: super::super::CaptureMode::Continuous,
             ..Settings::default()
         };
-        settings.rate_mhz = *settings.sample_rates(device.link_speed()).first().unwrap();
+        let rates = settings.sample_rates(device.link_speed());
+        settings.rate_mhz = rates
+            .iter()
+            .copied()
+            .rfind(|&rate| rate <= requested_rate)
+            .unwrap_or(rates[0]);
         let stopped = AtomicBool::new(false);
         let dir = tempfile::tempdir().unwrap();
         let progress = Progress::new(settings.rate_mhz);
+        let started = Mutex::new(None);
         thread::scope(|scope| {
             let reader = scope.spawn(|| {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 let preview = loop {
                     if let Some(preview) = progress.preview() {
-                        break Some(preview);
+                        break Some((preview, Instant::now()));
                     }
                     if Instant::now() >= deadline {
                         break None;
@@ -410,14 +432,25 @@ mod tests {
                 stopped.store(true, Ordering::Relaxed);
                 preview
             });
-            let recording = record(device, &settings, &stopped, &progress, dir.path(), |_| {});
-            let preview = reader
+            let recording = record(
+                device,
+                &settings,
+                &stopped,
+                &progress,
+                dir.path(),
+                |phase| {
+                    if phase == Phase::Recording {
+                        *started.lock().unwrap() = Some(Instant::now());
+                    }
+                },
+            );
+            let (preview, seen) = reader
                 .join()
                 .unwrap()
                 .expect("Expected a preview before Stop");
             let recording = recording.unwrap();
             assert!(preview.end > preview.first);
-            assert_eq!(preview.inputs, 0x000f);
+            assert_eq!(preview.inputs, inputs);
             assert!(
                 recording.interruption.is_none(),
                 "{:?}",
@@ -425,8 +458,12 @@ mod tests {
             );
             assert!(recording.capture.len() >= preview.end);
             println!(
-                "{} MS/s · {} samples previewed · {} saved",
+                "{} inputs at {} MS/s · first preview at {:.0} ms · {} samples previewed · {} saved",
+                inputs.count_ones(),
                 settings.rate_mhz,
+                seen.duration_since(started.lock().unwrap().unwrap())
+                    .as_secs_f64()
+                    * 1000.0,
                 preview.end - preview.first,
                 recording.capture.len()
             );
