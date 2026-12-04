@@ -180,7 +180,20 @@ impl App {
                         || "No match in this direction".to_owned(),
                         |at| format!("Match at {}", time(at, capture.rate)),
                     );
-                    ui.label(RichText::new(label).color(MUTED));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(label).color(MUTED));
+                        if self.nav.search_hit.is_some()
+                            && ui
+                                .add(Command::icon_only(
+                                    "Clear search result and restart from A or the visible range",
+                                    Icon::Close,
+                                ))
+                                .clicked()
+                        {
+                            self.nav.search_hit = None;
+                            tools.result = None;
+                        }
+                    });
                 }
             },
         );
@@ -201,28 +214,27 @@ impl App {
             .search_hit
             .or(self.nav.a)
             .unwrap_or(self.nav.view.first as usize);
+        let skip_match = self.nav.search_hit.is_some();
         self.worker(ctx, move || {
             let outcome = capture
                 .background_reader()
                 .map_err(|error| error.to_string())
                 .and_then(|capture| {
+                    let cancelled = || cancel.load(Ordering::Relaxed);
                     let outcome = match query {
                         Query::Edge { pin, backwards } => {
-                            let hit = if backwards {
-                                from.checked_sub(1)
-                                    .and_then(|before| capture.previous_edge(before, 1 << pin, 0))
-                            } else {
-                                capture.next_change(from, 1 << pin)
-                            };
+                            let hit = timing::edge(
+                                &capture, from, pin, backwards, skip_match, &cancelled,
+                            );
                             Outcome::Found(hit)
                         }
                         Query::Pattern {
                             mask,
                             value,
                             backwards,
-                        } => {
-                            Outcome::Found(timing::pattern(&capture, from, mask, value, backwards))
-                        }
+                        } => Outcome::Found(timing::pattern(
+                            &capture, from, mask, value, backwards, skip_match, &cancelled,
+                        )),
                         Query::Measure { pin, range } => {
                             timing::measure(&capture, range.clone(), pin, || {
                                 cancel.load(Ordering::Relaxed)

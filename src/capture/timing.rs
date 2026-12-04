@@ -7,23 +7,59 @@ pub fn pattern(
     mask: u16,
     value: u16,
     backwards: bool,
+    skip_match: bool,
+    cancelled: &impl Fn() -> bool,
 ) -> Option<usize> {
-    let at = from.min(capture.len() - 1);
     let query = SampleQuery::Equal(mask, value & mask);
+    let in_match = skip_match && from < capture.len() && query.matches(capture.mask(from));
+    let different = SampleQuery::Different(mask, value & mask);
     if backwards {
-        let end = if query.matches(capture.mask(at)) {
-            capture.previous_edge(at, mask, 0)?
-        } else {
-            from
-        };
-        capture.search(0..end, query, true)
-    } else {
-        let start = if query.matches(capture.mask(at)) {
-            capture.next_change(at, mask)?
+        let end = if in_match {
+            capture.search(0..from, different, true, cancelled)? + 1
         } else {
             from.saturating_add(1)
         };
-        capture.search(start..capture.len(), query, false)
+        capture.search(0..end, query, true, cancelled)
+    } else {
+        let start = if in_match {
+            capture.search(from + 1..capture.len(), different, false, cancelled)?
+        } else {
+            from
+        };
+        capture.search(start..capture.len(), query, false, cancelled)
+    }
+}
+
+pub fn edge(
+    capture: &Capture,
+    from: usize,
+    pin: usize,
+    backwards: bool,
+    skip_match: bool,
+    cancelled: &impl Fn() -> bool,
+) -> Option<usize> {
+    let mask = 1 << pin;
+    if backwards {
+        let at = from
+            .checked_sub(usize::from(skip_match))?
+            .min(capture.len() - 1);
+        let query = SampleQuery::Different(mask, capture.mask(at) & mask);
+        capture
+            .search(0..at, query, true, cancelled)
+            .map(|before| before + 1)
+    } else {
+        let baseline = if skip_match {
+            from
+        } else {
+            from.saturating_sub(1)
+        };
+        let query = SampleQuery::Different(mask, capture.mask(baseline) & mask);
+        capture.search(
+            baseline.saturating_add(1)..capture.len(),
+            query,
+            false,
+            cancelled,
+        )
     }
 }
 
@@ -56,8 +92,17 @@ pub fn measure(
     let mut high = capture.bit(at, pin);
     let mut first_rising = None;
     let mut whole_pulse = at > 0 && capture.bit(at - 1, pin) != high;
+    if whole_pulse {
+        if high {
+            stats.rising = 1;
+            first_rising = Some(at);
+        } else {
+            stats.falling = 1;
+        }
+    }
+    let edge_limit = end.saturating_add(1).min(capture.len());
     while !cancelled() {
-        let edge = capture.next_change_before(at, 1 << pin, end);
+        let edge = capture.next_change_before(at, 1 << pin, edge_limit);
         let width = edge.unwrap_or(end) - at;
         if high {
             stats.high_samples += width;
@@ -74,6 +119,9 @@ pub fn measure(
             *pulse = Some(pulse.map_or((width, width), |(min, max)| {
                 (min.min(width), max.max(width))
             }));
+        }
+        if next == end {
+            return Some(stats);
         }
         if high {
             stats.falling += 1;
@@ -112,14 +160,26 @@ mod tests {
                 high_samples: 6,
                 rising: 2,
                 falling: 2,
-                high_pulse: Some((3, 3)),
+                high_pulse: Some((2, 3)),
                 low_pulse: Some((2, 2)),
                 rising_span: Some(5),
             }
         );
-        assert_eq!(pattern(&capture, 0, 3, 1, false), Some(5));
-        assert_eq!(pattern(&capture, 6, 3, 1, true), Some(1));
-        assert_eq!(pattern(&capture, 7, 3, 3, true), Some(4));
+        assert_eq!(pattern(&capture, 0, 3, 1, false, false, &|| false), Some(0));
+        assert_eq!(pattern(&capture, 0, 3, 1, false, true, &|| false), Some(5));
+        assert_eq!(pattern(&capture, 6, 3, 1, true, true, &|| false), Some(1));
+        assert_eq!(pattern(&capture, 7, 3, 3, true, true, &|| false), Some(4));
+        assert_eq!(pattern(&capture, 0, 3, 1, false, false, &|| true), None);
+        assert_eq!(edge(&capture, 4, 0, false, false, &|| false), Some(4));
+        assert_eq!(edge(&capture, 4, 0, false, true, &|| false), Some(7));
+        assert_eq!(edge(&capture, 4, 0, true, false, &|| false), Some(4));
+        assert_eq!(edge(&capture, 4, 0, true, true, &|| false), Some(2));
+        let exact = measure(&capture, 4..9, 0, || false).unwrap();
+        assert_eq!((exact.rising, exact.falling), (1, 1));
+        assert_eq!(
+            (exact.high_pulse, exact.low_pulse),
+            (Some((3, 3)), Some((2, 2)))
+        );
         assert_eq!(capture.previous_edge(9, 1, 0), Some(9));
         assert_eq!(capture.previous_edge(8, 1, 0), Some(7));
         assert_eq!(capture.previous_edge(8, 1, 8), None);

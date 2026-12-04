@@ -169,13 +169,14 @@ impl Capture {
         range: Range<usize>,
         query: SampleQuery,
         backwards: bool,
+        cancelled: &impl Fn() -> bool,
     ) -> Option<usize> {
         let range = range.start..range.end.min(self.len());
         match &self.data {
             Data::Memory { samples, summaries } => {
-                summaries.search(samples, range, query, backwards)
+                summaries.search(samples, range, query, backwards, cancelled)
             }
-            Data::Disk(recording) => recording.search(range, query, backwards),
+            Data::Disk(recording) => recording.search(range, query, backwards, cancelled),
         }
     }
 
@@ -185,6 +186,7 @@ impl Capture {
             limit..at,
             SampleQuery::Different(mask, self.mask(at) & mask),
             true,
+            &|| false,
         )
         .map(|sample| sample + 1)
     }
@@ -415,8 +417,9 @@ impl<const TILE: usize> Summaries<TILE> {
         mut range: Range<usize>,
         query: SampleQuery,
         backwards: bool,
+        cancelled: &impl Fn() -> bool,
     ) -> Option<usize> {
-        while range.start < range.end {
+        while range.start < range.end && !cancelled() {
             let tile = self.candidate(
                 range.start / TILE..range.end.div_ceil(TILE),
                 query,

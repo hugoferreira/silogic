@@ -507,10 +507,11 @@ impl Recording {
         mut range: Range<usize>,
         query: SampleQuery,
         backwards: bool,
+        cancelled: &impl Fn() -> bool,
     ) -> Option<usize> {
         let per_block = chunk_samples(self.source.width);
         let mut cache = self.cached();
-        while range.start < range.end {
+        while range.start < range.end && !cancelled() {
             let tile = self.source.summaries.candidate(
                 range.start / TILE..range.end.div_ceil(TILE),
                 query,
@@ -521,11 +522,13 @@ impl Recording {
             let start = range.start.max(base);
             let end = range.end.min(base + per_block);
             let entry = self.block(&mut cache, block)?;
-            if let Some(hit) =
-                entry
-                    .summaries
-                    .search(&entry.samples, start - base..end - base, query, backwards)
-            {
+            if let Some(hit) = entry.summaries.search(
+                &entry.samples,
+                start - base..end - base,
+                query,
+                backwards,
+                cancelled,
+            ) {
                 return Some(base + hit);
             }
             if backwards {

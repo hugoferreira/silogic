@@ -144,12 +144,19 @@ fn indexed_search_and_measurement_find_short_pulses_at_block_edges() {
     let file = writer.finish(false, None, |_| {}).unwrap().0.unwrap();
     let capture = capture::open(file.path()).unwrap();
     let query = SampleQuery::Equal(3, 3);
-    assert_eq!(capture.search(0..capture.len(), query, false), Some(span));
     assert_eq!(
-        capture.search(0..capture.len(), query, true),
+        capture.search(0..capture.len(), query, false, &|| false),
+        Some(span)
+    );
+    assert_eq!(
+        capture.search(0..capture.len(), query, true, &|| false),
         Some(span + 1)
     );
-    assert_eq!(capture.search(0..span, query, true), None);
+    assert_eq!(capture.search(0..span, query, true, &|| false), None);
+    assert_eq!(
+        capture.search(0..capture.len(), query, false, &|| true),
+        None
+    );
     assert_eq!(capture.previous_edge(span + 1, 1, 0), Some(span - 1));
     let stats = capture::timing::measure(&capture, span - 4..span + 9, 0, || false).unwrap();
     assert_eq!(stats.high_samples, 4);
