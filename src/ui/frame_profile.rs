@@ -93,7 +93,8 @@ fn profile_screen_drawing() {
             layout_allocations,
         )
     };
-    let mut profile = |name, app: &mut App, mut prepare: Box<dyn FnMut(&mut App, usize)>| {
+    type PrepareFrame = Box<dyn FnMut(&mut App, usize)>;
+    let mut profile = |name, app: &mut App, mut prepare: PrepareFrame| {
         const FRAMES: usize = 240;
         let mut layout = Vec::with_capacity(FRAMES);
         let mut tess = Vec::with_capacity(FRAMES);

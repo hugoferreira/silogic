@@ -81,8 +81,49 @@ fn invalid_sample_payload_reports_corruption_when_visited() {
     file.write_all(&[42]).unwrap();
     let capture = capture::open(file.path()).unwrap();
     assert_eq!(capture.read_error(), None);
+    let error = capture::vcd::write(&capture, io::sink()).unwrap_err();
+    assert!(error.to_string().contains("checksum"));
     let _ = capture.mask(0);
     assert!(capture.read_error().unwrap().contains("checksum"));
+}
+
+#[test]
+fn vcd_matches_memory_and_indexed_captures_across_packed_blocks() {
+    let root = tempfile::tempdir().unwrap();
+    for width in [SampleWidth::Nibble, SampleWidth::Byte, SampleWidth::Word] {
+        let rate = 24_000_000;
+        let span = chunk_samples(width);
+        let mask = 0b0101;
+        let value = |i| match i {
+            i if i == span - 1 || i == span + 3 => 5,
+            i if i == span => 4,
+            _ => 2,
+        };
+        let mut writer = Writer::new(root.path(), width, rate, mask).unwrap();
+        writer.push(&packed(width, span, value)).unwrap();
+        writer.push(&packed(width, 5, |i| value(span + i))).unwrap();
+        let file = writer.finish(false, None, |_| {}).unwrap().0.unwrap();
+        let disk = capture::open(file.path()).unwrap();
+        let mut memory = capture::Capture::new(
+            String::new(),
+            rate,
+            (0..width as usize).map(|pin| format!("D{pin}")).collect(),
+            packed(width, span + 5, value),
+        );
+        memory.retain_channels(mask).unwrap();
+        let mut expected = Vec::new();
+        let mut actual = Vec::new();
+        capture::vcd::write(&memory, &mut expected).unwrap();
+        capture::vcd::write(&disk, &mut actual).unwrap();
+        assert_eq!(actual, expected);
+        let actual = String::from_utf8(actual).unwrap();
+        assert!(actual.starts_with("$timescale 1 ps $end\n"));
+        assert!(actual.contains(&format!("#{}\n0A\n", (span as u64 * 125_000 + 1) / 3)));
+        assert_eq!(
+            actual.lines().filter(|line| line.starts_with('#')).count(),
+            7
+        );
+    }
 }
 
 #[test]

@@ -1,0 +1,58 @@
+# SiLogic feature gaps
+
+This comparison uses SiLogic's initial commit, `10a3773`, as its baseline. PulseView and sigrok-cli cover interactive and scripted acquisition. GTKWave covers waveform inspection and HDL simulation dumps. Saleae Logic 2 provides another reference for capture and analysis workflows.
+
+SiLogic already supports SLogic16U3 timer capture, single-input software triggers with pre-trigger history, and continuous recording to indexed files. Its viewer provides an overview, zoom history, UART/I²C/SPI annotations, searchable packet rows, decoded CSV export, and A/B timing markers. Multi-gigabyte recording and navigation were measured with synthetic replay. Sustained recording at the same rate on the physical analyzer remains unverified. [SiLogic mechanics](../MECHANICS.md)
+
+## Interoperability
+
+SiLogic opens native `.silogic` files and imports digital `.sr` sessions with one device, up to 16 channels, and up to 64 million samples. Save As writes the native format. CSV export contains the currently filtered decoded packets. Raw waveform export to VCD, `.sr`, CSV, or packed binary is missing. VCD export would let users inspect SiLogic captures in GTKWave and PulseView. [SiLogic capture reader](../src/capture.rs) · [Packet export](../src/ui/packets.rs) · [PulseView import and export](https://sigrok.org/doc/pulseview/unstable/manual.html#_data_import_export) · [GTKWave formats](https://gtkwave.github.io/gtkwave/index.html)
+
+## Waveform search and measurement
+
+Packet search matches text in decoded events. The two timing markers show elapsed time. Missing waveform tools include next and previous edge, multi-channel value or pattern search, edge-snapped cursors, and named markers. Range measurements such as minimum and maximum pulse width, clock frequency, duty cycle, and edge counts would make it easier to diagnose glitches and timing violations in long captures. [SiLogic waveform and markers](../src/waveform.rs) · [GTKWave pattern search](https://gtkwave.github.io/gtkwave/ui/menu.html#search) · [PulseView cursors and markers](https://sigrok.org/doc/pulseview/unstable/manual.html#_cursors_and_markers) · [Saleae measurements](https://www.saleae.com/support/logic-software/viewing-and-analyzing-data/measurements-timing-markers)
+
+## Triggering and live capture
+
+Trigger mode checks one input for an edge or level. The USB crate reports the trigger sample index, which the application currently drops when constructing the capture. This leaves the saved trace without a trigger marker or a jump-to-trigger action. Pulse-width conditions, qualifying states on other inputs, and triggering on decoded protocol results are missing. During continuous recording, the UI reports elapsed time, buffer memory, and disk use. The new waveform appears when the recording is finalized. [USB trigger result](../slogic-usb/src/lib.rs) · [SiLogic capture flow](../src/ui/captures.rs) · [Saleae capture modes](https://www.saleae.com/support/logic-software/capturing-data/capture-modes)
+
+## Protocol decoding
+
+SiLogic ships three built-in decoders with a 100,000-event limit per decoder. Later traffic in a truncated run is unavailable to packet search and decoded CSV export. Missing capabilities include a way to decode or query a selected time range, additional protocols such as CAN, LIN, 1-Wire, and JTAG, and a plugin and stacking interface. Stacking enables workflows such as UART to Modbus RTU or I²C to DS1307 register operations. [SiLogic decoder implementation](../src/decode.rs) · [sigrok decoder catalog](https://sigrok.org/wiki/Protocol_decoders) · [PulseView decoder stacking](https://sigrok.org/doc/pulseview/unstable/manual.html#_decoder_stacking)
+
+## Saved analysis
+
+The local history remembers decoder settings for recorded captures. A shareable session would preserve decoder mappings, editable channel aliases and ordering, bus groups, bookmarks, and zoom. Parallel signals also lack a combined bus trace with a selectable display radix. The viewer has one active capture, with no side-by-side view for comparing runs. [SiLogic history](../src/library.rs) · [PulseView sessions and views](https://sigrok.org/doc/pulseview/unstable/manual.html#_session_saving_restoring) · [GTKWave trace and save-file options](https://gtkwave.github.io/gtkwave/ui/menu.html)
+
+## Hardware and automation
+
+SiLogic supports one digital analyzer model. Broader device coverage and analog or mixed-signal acquisition are gaps relative to sigrok. The SiLogic command line opens a capture or saves a screenshot through the GUI. Headless device discovery, capture, decode, and format conversion are missing. Sipeed documents scripted SLogic16U3 acquisition through its sigrok-cli plugin. [SiLogic command line](../src/main.rs) · [sigrok supported hardware](https://sigrok.org/wiki/Supported_hardware) · [sigrok-cli](https://sigrok.org/wiki/Sigrok-cli) · [Sipeed scripted capture guide](https://github.com/sipeed/sipeed_wiki/blob/main/docs/hardware/en/logic_analyzer/slogic_agent/readme.md)
+
+## Ranked feature gaps
+
+This ranking assumes SiLogic stays focused on debugging physical digital signals with the SLogic16U3. It weighs how often a gap blocks a capture, diagnosis, or handoff. Existing workarounds and implementation scope break close calls.
+
+| Rank | Gap | Why it sits here |
+| --- | --- | --- |
+| 1 | **Raw VCD export** | Opens native captures to both GTKWave and PulseView, giving users access to tools SiLogic is still missing. Stream transitions from in-memory and indexed captures, preserve channel names and enabled inputs, and verify timing in both viewers. |
+| 2 | **Trigger marker and jump** | Makes triggered captures immediately useful by showing where the event occurred. Carry the index the USB layer already returns through Save As and reopen. |
+| 3 | **Waveform search and timing measurements** | Helps find short pulses, timing violations, and bus states in long recordings. Start with next and previous edge, edge snapping, and pulse width. Add multi-channel patterns, period, frequency, duty cycle, and edge counts. |
+| 4 | **Decoding beyond the event limit** | Makes long recordings useful when the traffic of interest occurs after the first 100,000 events. Start with decoding and exporting a chosen time range, then support full-recording queries. |
+| 5 | **Compound triggers** | Catches faults such as a short reset pulse while chip select is asserted. Add pulse-width and channel-state conditions before protocol-result triggers. |
+| 6 | **Saved analysis sessions and bus traces** | Preserves channel aliases, ordering, bus groups and display radix, decoder mappings, named markers, and zoom. This saves setup time when repeating a bench test or handing off a capture. Side-by-side views would help compare runs. |
+| 7 | **Live waveform preview** | Lets users verify probe connections and signal activity before stopping a recording. A preview should keep USB acquisition and disk writing responsive. |
+| 8 | **More protocols, plugins, and decoder stacking** | Opens new debugging workflows and lets device-specific decoders build on UART, SPI, or I²C. Protocol demand should guide which decoders come first. |
+| 9 | **Headless capture, decode, and conversion** | Enables automated bench tests and repeatable exports. Sipeed's sigrok-cli plugin already provides an alternative for scripted capture on this hardware. |
+| 10 | **Additional raw formats** | Adds `.sr` export for sigrok sessions and raw CSV or packed binary for scripts. These extend the interoperability that VCD delivers first. |
+| 11 | **More analyzers and mixed-signal capture** | Widens the range of supported benches. Each new device or signal type adds integration and hardware validation work. |
+| 12 | **HDL simulation trace import** | Opens a separate simulation workflow with a richer signal model. VCD export already connects physical captures to GTKWave. |
+
+Full HDL trace viewing is a separate milestone. To import VCD or FST faithfully, the viewer would need to represent irregular transition times, hierarchical signal names, vectors, and four-state values including `X` and `Z`. SiLogic's current capture model uses a uniform sample rate and up to 16 two-state digital channels. [SiLogic capture model](../src/capture.rs) · [GTKWave HDL workflow](https://gtkwave.github.io/gtkwave/index.html)
+
+## Implementation milestones
+
+### 1. Raw VCD export
+
+Use **File → Export waveform as VCD**. Export runs in the background, walks changes in the packed or indexed capture, and replaces the destination after a successful write. It uses the coarsest VCD time unit that represents the sample period exactly, with rounding to the nearest picosecond when necessary. Channel labels are made unique and VCD-compatible.
+
+Simulated captures cover sparse inputs, simultaneous transitions, all three packed widths, indexed block boundaries, and corrupted blocks. GTKWave's VCD-to-FST and FST-to-VCD tools preserved the fixture's signals, timing, and final timestamp. A direct PulseView round trip and export progress or cancellation for very large traces remain open.

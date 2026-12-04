@@ -9,6 +9,7 @@ use crate::{
 use eframe::egui::{Context, Label, RichText, Ui};
 use silogic_controls::theme::MUTED;
 use std::{
+    io::{BufWriter, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -354,6 +355,30 @@ impl App {
                 )
             });
         }
+    }
+
+    pub(super) fn export_vcd(&mut self, ctx: &Context) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name(format!("{}.vcd", self.capture.title))
+            .add_filter("Value change dump", &["vcd"])
+            .save_file()
+        else {
+            return;
+        };
+        let capture = self.capture.clone();
+        self.exporting_vcd = true;
+        self.report("Exporting VCD waveform…", false);
+        self.worker(ctx, move || {
+            Message::VcdExported(library::write_atomic(&path, |file| {
+                let capture = capture
+                    .background_reader()
+                    .map_err(|error| error.to_string())?;
+                let mut writer = BufWriter::with_capacity(64 * 1024, file);
+                capture::vcd::write(&capture, &mut writer)
+                    .and_then(|()| writer.flush())
+                    .map_err(|error| error.to_string())
+            }))
+        });
     }
 }
 

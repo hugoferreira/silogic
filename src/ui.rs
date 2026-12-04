@@ -49,6 +49,7 @@ enum Message {
     CapturePhase(Phase),
     Decode(u64, Result<(Vec<Event>, bool), String>),
     Saved(Result<String, String>),
+    VcdExported(Result<(), String>),
 }
 
 pub struct App {
@@ -76,6 +77,7 @@ pub struct App {
     device_info_open: bool,
     scan_running: bool,
     capture_job: CaptureJob,
+    exporting_vcd: bool,
     close_after_recording: bool,
     status: String,
     error: bool,
@@ -139,6 +141,7 @@ impl App {
             device_info_open: false,
             scan_running: false,
             capture_job: CaptureJob::Idle,
+            exporting_vcd: false,
             close_after_recording: false,
             status: "Example capture".into(),
             error: false,
@@ -217,7 +220,7 @@ impl App {
         let settings = self.decoders.clone();
         self.worker(ctx, move || {
             let result = capture
-                .decoder_reader()
+                .background_reader()
                 .map_err(|error| error.to_string())
                 .and_then(|reader| {
                     let decoded = decode::run_cancellable(&reader, &settings, || {
@@ -267,6 +270,13 @@ impl App {
                     Ok(status) => self.report(status, false),
                     Err(error) => self.report(error, true),
                 },
+                Message::VcdExported(result) => {
+                    self.exporting_vcd = false;
+                    match result {
+                        Ok(()) => self.report("VCD waveform exported", false),
+                        Err(error) => self.report(format!("VCD export failed. {error}"), true),
+                    }
+                }
             }
         }
     }
@@ -317,6 +327,18 @@ impl App {
                     {
                         ui.close();
                         self.save_capture(&ctx);
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.exporting_vcd,
+                            Command::new("Export waveform as VCD…")
+                                .icon(Icon::Download)
+                                .appearance(Appearance::Quiet),
+                        )
+                        .clicked()
+                    {
+                        ui.close();
+                        self.export_vcd(&ctx);
                     }
                 });
             if buttons::icon_button(ui, SharedIcon::Save, false, true, "Save capture").clicked() {
@@ -1091,7 +1113,7 @@ fn write_png(path: &Path, image: &egui::ColorImage) -> Result<(), Box<dyn std::e
     let mut bytes = [0; 16 * 1024];
     for pixels in image.pixels.chunks(bytes.len() / 4) {
         let chunk = &mut bytes[..pixels.len() * 4];
-        for (destination, pixel) in chunk.chunks_exact_mut(4).zip(pixels) {
+        for (destination, pixel) in chunk.as_chunks_mut::<4>().0.iter_mut().zip(pixels) {
             destination.copy_from_slice(&pixel.to_array());
         }
         stream.write_all(chunk)?;
@@ -1133,7 +1155,8 @@ mod tests {
             )
         };
         let history = |ui: &mut Ui| buttons::selectable(ui, false, "Example capture");
-        let cases: [(Layout, fn(&mut Ui) -> egui::Response); 3] = [
+        type AddControl = fn(&mut Ui) -> egui::Response;
+        let cases: [(Layout, AddControl); 3] = [
             (Layout::left_to_right(Align::Center), measure),
             (Layout::right_to_left(Align::Center), measure),
             (Layout::top_down(Align::Min), history),

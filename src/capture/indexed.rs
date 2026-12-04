@@ -390,10 +390,10 @@ impl Recording {
             return self.detail(start, end);
         }
         let mut result = self.source.summaries.range(first, last);
-        if start % TILE != 0 {
+        if !start.is_multiple_of(TILE) {
             result = combine(result, self.detail(start, first * TILE));
         }
-        if end % TILE != 0 {
+        if !end.is_multiple_of(TILE) {
             result = combine(result, self.detail(last * TILE, end));
         }
         result
@@ -468,6 +468,26 @@ impl Recording {
 
     pub(super) fn error(&self) -> Option<String> {
         self.cached().error.as_ref().map(|(_, error)| error.clone())
+    }
+
+    pub(super) fn visit_blocks(
+        &self,
+        mut visit: impl FnMut(usize, &Samples, &Summaries<BLOCK>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let per_block = chunk_samples(self.source.width);
+        for index in 0..self.source.blocks.len() {
+            let mut cache = self.cached();
+            match self.block(&mut cache, index) {
+                Some(block) => visit(index * per_block, &block.samples, &block.summaries)?,
+                None => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        cache.error.as_ref().unwrap().1.clone(),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn save(&self, destination: &mut File) -> io::Result<()> {
@@ -580,9 +600,9 @@ fn read_index(
                 crc,
             });
             offset += size as u64;
-            for pair in entry[8..].chunks_exact(4) {
-                let high = u16::from_le_bytes([pair[0], pair[1]]);
-                let low = u16::from_le_bytes([pair[2], pair[3]]);
+            for &[a, b, c, d] in entry[8..].as_chunks::<4>().0 {
+                let high = u16::from_le_bytes([a, b]);
+                let low = u16::from_le_bytes([c, d]);
                 if low & !high != 0 || high & !channel_mask(width as usize) != 0 {
                     return Err(invalid("Invalid waveform summary"));
                 }

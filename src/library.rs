@@ -74,12 +74,19 @@ impl Library {
 }
 
 pub fn save_capture(capture: &Capture, file: &Path) -> Result<(), String> {
+    write_atomic(file, |file| capture.save(file))
+}
+
+pub fn write_atomic(
+    file: &Path,
+    write: impl FnOnce(&mut fs::File) -> Result<(), String>,
+) -> Result<(), String> {
     let parent = file
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    capture.save(temp.as_file_mut())?;
+    write(temp.as_file_mut())?;
     temp.persist(file).map_err(|e| e.to_string())?;
     Ok(())
 }

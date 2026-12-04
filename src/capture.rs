@@ -1,4 +1,5 @@
 pub(crate) mod indexed;
+pub mod vcd;
 
 use slogic_usb::{SampleSlice, SampleWidth, Samples};
 use std::{
@@ -71,7 +72,7 @@ impl Capture {
         matches!(&self.data, Data::Disk(recording) if recording.interrupted())
     }
 
-    pub fn decoder_reader(self: &Arc<Self>) -> std::io::Result<Arc<Self>> {
+    pub fn background_reader(self: &Arc<Self>) -> std::io::Result<Arc<Self>> {
         match &self.data {
             Data::Memory { .. } => Ok(self.clone()),
             Data::Disk(recording) => Ok(Arc::new(Self {
@@ -136,6 +137,39 @@ impl Capture {
                 summaries.find_change(samples, index + 1, end, mask, samples.value(index) & mask)
             }
             Data::Disk(recording) => recording.next_change(index, mask, end),
+        }
+    }
+
+    fn visit_changes(
+        &self,
+        mut visit: impl FnMut(usize, u16) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let mut previous = None;
+        let mut block = |base, samples: &Samples, summaries: &Summaries<BLOCK>| {
+            let mut first = 0;
+            let mask = self.enabled_channels;
+            while first < samples.len() {
+                let sample = match previous {
+                    None => first,
+                    Some(value) => {
+                        let Some(sample) =
+                            summaries.find_change(samples, first, samples.len(), mask, value)
+                        else {
+                            break;
+                        };
+                        sample
+                    }
+                };
+                let value = samples.value(sample) & mask;
+                visit(base + sample, value)?;
+                previous = Some(value);
+                first = sample + 1;
+            }
+            Ok(())
+        };
+        match &self.data {
+            Data::Memory { samples, summaries } => block(0, samples, summaries),
+            Data::Disk(recording) => recording.visit_blocks(block),
         }
     }
 
