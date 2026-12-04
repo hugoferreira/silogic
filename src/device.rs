@@ -102,6 +102,7 @@ pub struct Settings {
     pub pulse: PulseSettings,
     pub qualifier_mask: u16,
     pub qualifier_value: u16,
+    pub qualifier_during_pulse: bool,
 }
 
 // Earlier versions stored a contiguous device mode as `channels`.
@@ -124,6 +125,8 @@ struct SavedSettings {
     qualifier_mask: u16,
     #[serde(default)]
     qualifier_value: u16,
+    #[serde(default)]
+    qualifier_during_pulse: bool,
 }
 
 const fn default_pretrigger() -> u8 {
@@ -158,6 +161,7 @@ impl From<SavedSettings> for Settings {
             pulse: saved.pulse,
             qualifier_mask: saved.qualifier_mask,
             qualifier_value: saved.qualifier_value,
+            qualifier_during_pulse: saved.qualifier_during_pulse,
         };
         settings.apply_channel_limits(LinkSpeed::Unknown);
         settings.threshold = settings
@@ -181,6 +185,7 @@ impl Default for Settings {
             pulse: PulseSettings::default(),
             qualifier_mask: 0,
             qualifier_value: 0,
+            qualifier_during_pulse: false,
         }
     }
 }
@@ -232,6 +237,7 @@ impl Settings {
             );
             trigger.qualifier_mask = self.qualifier_mask;
             trigger.qualifier_value = self.qualifier_value;
+            trigger.qualifier_during_pulse = self.qualifier_during_pulse;
             Some(trigger)
         } else {
             None
@@ -391,6 +397,7 @@ mod tests {
         assert_eq!(settings.sample_count(), 500_000);
         assert_eq!(settings.mode, CaptureMode::Trigger);
         assert_eq!(settings.pretrigger_percent, 10);
+        assert!(!settings.qualifier_during_pulse);
         assert!(matches!(
             settings.trigger_condition(),
             Ok(Condition::Either)

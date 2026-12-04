@@ -187,7 +187,9 @@ impl Armed {
                 let high = sample & self.pin_mask != 0;
                 let previous = self.previous.replace(high);
                 if high == polarity {
-                    if previous == Some(!high) {
+                    if self.trigger.qualifier_during_pulse && !qualified(sample) {
+                        self.pulse_length = None;
+                    } else if previous == Some(!high) {
                         self.pulse_length = Some(1);
                     } else if let Some(length) = &mut self.pulse_length {
                         *length = length.saturating_add(1);
@@ -390,6 +392,48 @@ mod tests {
             capture.samples.slice(0..6).iter().collect::<Vec<_>>(),
             [0x8000, 0x8001, 0x8000, 1, 0, 1]
         );
+    }
+
+    #[test]
+    fn pulse_qualifier_can_require_a_level_for_the_whole_pulse() {
+        for throughout in [false, true] {
+            let mut config = config(3);
+            let mut trigger = Trigger::new(
+                15,
+                Condition::Pulse {
+                    high: true,
+                    min: 2,
+                    max: None,
+                },
+                34,
+            );
+            trigger.qualifier_mask = 1;
+            trigger.qualifier_value = 1;
+            trigger.qualifier_during_pulse = throughout;
+            config.trigger = Some(trigger);
+            let mut collector = Collector::new(config).unwrap();
+            let mut decoder = SampleDecoder::new(16);
+            collector.receive(&mut decoder, &[0; 4]).unwrap();
+            let mut feed = |collector: &mut Collector, values: &[u16]| {
+                let bytes: Vec<_> = values
+                    .iter()
+                    .flat_map(|value| value.to_le_bytes())
+                    .collect();
+                collector.receive(&mut decoder, &bytes).unwrap();
+            };
+            feed(&mut collector, &[1, 0x8001, 0x8000]);
+            feed(&mut collector, &[0x8001, 1, 0]);
+            assert_eq!(collector.waiting(), throughout);
+            if throughout {
+                feed(&mut collector, &[0x8001, 0x8001, 1, 1]);
+            }
+            let capture = collector.finish();
+            assert_eq!(capture.trigger_index, Some(1));
+            assert_eq!(
+                capture.samples.slice(0..3).iter().collect::<Vec<_>>(),
+                [0x8001, 1, u16::from(throughout)]
+            );
+        }
     }
 
     #[test]

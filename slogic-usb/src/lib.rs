@@ -331,6 +331,7 @@ pub struct Trigger {
     pub pretrigger_percent: u8,
     pub qualifier_mask: u16,
     pub qualifier_value: u16,
+    pub qualifier_during_pulse: bool,
 }
 
 impl Trigger {
@@ -341,6 +342,7 @@ impl Trigger {
             pretrigger_percent,
             qualifier_mask: 0,
             qualifier_value: 0,
+            qualifier_during_pulse: false,
         }
     }
 }

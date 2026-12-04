@@ -207,6 +207,14 @@ fn trigger_setup(ui: &mut Ui, settings: &mut Settings) {
                 &mut settings.qualifier_value,
                 true,
             );
+            if settings.trigger.is_pulse() {
+                Property::settings("Hold through pulse")
+                    .enabled(count != 0)
+                    .hover(
+                        "Require the selected levels throughout the pulse and at its ending edge",
+                    )
+                    .toggle(ui, &mut settings.qualifier_during_pulse);
+            }
         });
     }
     Property::settings("Pre-trigger")
