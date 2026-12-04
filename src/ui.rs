@@ -3,6 +3,7 @@ mod device_panel;
 #[cfg(test)]
 mod frame_profile;
 mod packets;
+mod wave_tools;
 mod window;
 
 use crate::{
@@ -50,6 +51,7 @@ enum Message {
     Decode(u64, Result<(Vec<Event>, bool), String>),
     Saved(Result<String, String>),
     VcdExported(Result<(), String>),
+    WaveResult(wave_tools::Completed),
 }
 
 pub struct App {
@@ -78,6 +80,7 @@ pub struct App {
     scan_running: bool,
     capture_job: CaptureJob,
     exporting_vcd: bool,
+    wave_tools: wave_tools::Tools,
     close_after_recording: bool,
     status: String,
     error: bool,
@@ -142,6 +145,7 @@ impl App {
             scan_running: false,
             capture_job: CaptureJob::Idle,
             exporting_vcd: false,
+            wave_tools: wave_tools::Tools::default(),
             close_after_recording: false,
             status: "Example capture".into(),
             error: false,
@@ -277,6 +281,7 @@ impl App {
                         Err(error) => self.report(format!("VCD export failed. {error}"), true),
                     }
                 }
+                Message::WaveResult(completed) => self.finish_wave_tool(completed),
             }
         }
     }
@@ -459,6 +464,12 @@ impl App {
                     .clicked()
                 {
                     self.nav.measuring = !self.nav.measuring;
+                }
+                if ui
+                    .add(Command::icon_only("Find and measure signals", Icon::Search))
+                    .clicked()
+                {
+                    self.wave_tools.open = !self.wave_tools.open;
                 }
                 trailing(ui, |ui| {
                     let packet_tooltip = if self.packet_list {
@@ -1101,6 +1112,7 @@ impl eframe::App for App {
         window::resize_edges(ui);
         self.show_device_info(&ctx);
         self.edit_decoder(&ctx);
+        self.show_wave_tools(&ctx);
         self.screenshot(&ctx);
     }
 }

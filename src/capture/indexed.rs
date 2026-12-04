@@ -2,11 +2,12 @@ use slogic_usb::{SampleWidth, Samples};
 use std::{
     fs::File,
     io::{self, Read, Seek, Write},
+    ops::Range,
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use super::{BLOCK, Summaries, Summary, channel_mask, combine};
+use super::{BLOCK, SampleQuery, Summaries, Summary, channel_mask, combine};
 
 mod space;
 pub(crate) use space::Space;
@@ -468,6 +469,41 @@ impl Recording {
 
     pub(super) fn error(&self) -> Option<String> {
         self.cached().error.as_ref().map(|(_, error)| error.clone())
+    }
+
+    pub(super) fn search(
+        &self,
+        mut range: Range<usize>,
+        query: SampleQuery,
+        backwards: bool,
+    ) -> Option<usize> {
+        let per_block = chunk_samples(self.source.width);
+        let mut cache = self.cached();
+        while range.start < range.end {
+            let tile = self.source.summaries.candidate(
+                range.start / TILE..range.end.div_ceil(TILE),
+                query,
+                backwards,
+            )?;
+            let block = tile * TILE / per_block;
+            let base = block * per_block;
+            let start = range.start.max(base);
+            let end = range.end.min(base + per_block);
+            let entry = self.block(&mut cache, block)?;
+            if let Some(hit) =
+                entry
+                    .summaries
+                    .search(&entry.samples, start - base..end - base, query, backwards)
+            {
+                return Some(base + hit);
+            }
+            if backwards {
+                range.end = start;
+            } else {
+                range.start = end;
+            }
+        }
+        None
     }
 
     pub(super) fn visit_blocks(

@@ -17,6 +17,7 @@ pub enum Icon {
     ZoomIn,
     Fit,
     Ruler,
+    Search,
     Packets,
     Download,
     Add,
@@ -46,6 +47,10 @@ impl Icon {
 
         let shared = |symbol| icon(painter, bounds.center(), 16.0 * scale, color, symbol);
         match self {
+            Self::Search => {
+                painter.circle_stroke(point((6.5, 6.5)), 4.25 * scale, stroke);
+                line((9.5, 9.5), (14.0, 14.0));
+            }
             Self::Pulse => path(&[
                 (1.0, 10.5),
                 (4.5, 10.5),

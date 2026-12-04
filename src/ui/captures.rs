@@ -308,6 +308,7 @@ impl App {
         source: CaptureSource,
         status: impl Into<String>,
     ) {
+        self.wave_tools.reset();
         self.nav = Navigation::new(capture.len());
         self.capture = capture;
         self.capture_source = source;

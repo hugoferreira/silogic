@@ -127,6 +127,38 @@ fn vcd_matches_memory_and_indexed_captures_across_packed_blocks() {
 }
 
 #[test]
+fn indexed_search_and_measurement_find_short_pulses_at_block_edges() {
+    let root = tempfile::tempdir().unwrap();
+    let width = SampleWidth::Word;
+    let span = chunk_samples(width);
+    let expected = |index| match index {
+        index if index == span - 1 || index == span + 6 => 1,
+        index if index == span || index == span + 1 => 3,
+        _ => 0,
+    };
+    let mut writer = Writer::new(root.path(), width, 100_000_000, 3).unwrap();
+    writer.push(&packed(width, span, expected)).unwrap();
+    writer
+        .push(&packed(width, 11, |i| expected(span + i)))
+        .unwrap();
+    let file = writer.finish(false, None, |_| {}).unwrap().0.unwrap();
+    let capture = capture::open(file.path()).unwrap();
+    let query = SampleQuery::Equal(3, 3);
+    assert_eq!(capture.search(0..capture.len(), query, false), Some(span));
+    assert_eq!(
+        capture.search(0..capture.len(), query, true),
+        Some(span + 1)
+    );
+    assert_eq!(capture.search(0..span, query, true), None);
+    assert_eq!(capture.previous_edge(span + 1, 1, 0), Some(span - 1));
+    let stats = capture::timing::measure(&capture, span - 4..span + 9, 0, || false).unwrap();
+    assert_eq!(stats.high_samples, 4);
+    assert_eq!(stats.high_pulse, Some((1, 3)));
+    assert_eq!(stats.low_pulse, Some((4, 4)));
+    assert_eq!((stats.rising, stats.falling), (2, 2));
+}
+
+#[test]
 fn a_storage_failure_keeps_the_last_complete_checkpoint() {
     let root = tempfile::tempdir().unwrap();
     let width = SampleWidth::Byte;

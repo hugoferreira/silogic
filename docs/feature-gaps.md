@@ -62,3 +62,11 @@ Simulated captures cover sparse inputs, simultaneous transitions, all three pack
 Triggered captures show a marker in the waveform and overview. Choose **Go to trigger** under Capture details or press **J**. The jump zooms in from an overview and keeps closer zoom levels. `SILOGIC5` stores the trigger sample position with the existing packed payload. Earlier captures still open, and captures without trigger metadata keep their existing file format.
 
 Replay tests cover the USB trigger index. Capture tests reopen raw and compressed data with a trigger at the beginning, inside the data, and at the end of a 100% pre-trigger capture. They also reject a corrupt index. Trigger configuration and multi-event triggering remain separate from the saved marker.
+
+### 3. Waveform search and timing measurements
+
+Open **Find and measure signals** in the waveform toolbar. Edge navigation works in both directions. A multi-input condition specifies Any, Low, or High per pin, and repeated searches skip the current matching run. A/B markers snap near an edge on the clicked row. Measure A–B reports the fraction of the range spent high, rising and falling edges, complete pulse widths, and average clock frequency and period.
+
+Search skips impossible regions using the waveform summaries and reads exact samples for candidate matches. Search and measurements use a background reader. Simulated tests cover reverse search, multi-input matching, clipped measurement ranges, and one-sample pulses around an indexed block boundary. Sequence and pulse-width predicates for waveform search remain open.
+
+The headless screen profile measured 0.440 ms p95 for the stationary decoded view, 0.491 ms for a decoded pan, and 0.382 ms for a dense 16-channel pan with the search window closed.

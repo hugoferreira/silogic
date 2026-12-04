@@ -64,6 +64,7 @@ pub struct Navigation {
     pub a: Option<usize>,
     pub b: Option<usize>,
     pub reveal_packet: bool,
+    pub search_hit: Option<usize>,
 }
 
 impl Navigation {
@@ -84,6 +85,7 @@ impl Navigation {
             a: None,
             b: None,
             reveal_packet: false,
+            search_hit: None,
         }
     }
 
@@ -599,7 +601,24 @@ pub fn draw(
         && response.clicked()
         && let Some(pos) = response.interact_pointer_pos()
     {
-        nav.mark(to_sample(pos.x));
+        let sample = to_sample(pos.x);
+        let row = (pos.y - channel_top + nav.row_offset) / row_height;
+        let pin = (pos.y >= channel_top)
+            .then(|| channel_indices(capture.enabled_channels).nth(row as usize))
+            .flatten();
+        let radius = (6.0 * nav.view.span / f64::from(plot.width())).ceil() as usize;
+        let nearest = pin.and_then(|pin| snap_edge(capture, sample, pin, radius));
+        nav.mark(nearest.unwrap_or(sample));
+    }
+    if let Some(sample) = nav.search_hit
+        && (nav.view.first..=nav.view.first + nav.view.span).contains(&(sample as f64))
+    {
+        let x = to_x(sample as f64);
+        grid.vline(
+            x,
+            ruler.top()..=trace.bottom(),
+            Stroke::new(1.5, PALETTE[1]),
+        );
     }
     if let Some(sample) = capture.trigger_sample
         && (nav.view.first..=nav.view.first + nav.view.span).contains(&(sample as f64))
@@ -673,6 +692,23 @@ pub fn draw(
         );
     }
     chosen
+}
+
+fn snap_edge(capture: &Capture, sample: usize, pin: usize, radius: usize) -> Option<usize> {
+    let mask = 1 << pin;
+    let previous = capture.previous_edge(sample, mask, sample.saturating_sub(radius + 1));
+    let next = capture.next_change_before(
+        sample,
+        mask,
+        sample
+            .saturating_add(radius)
+            .saturating_add(1)
+            .min(capture.len()),
+    );
+    previous
+        .into_iter()
+        .chain(next)
+        .min_by_key(|edge| sample.abs_diff(*edge))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

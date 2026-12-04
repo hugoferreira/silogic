@@ -1,10 +1,12 @@
 pub(crate) mod indexed;
+pub mod timing;
 pub mod vcd;
 
 use slogic_usb::{SampleSlice, SampleWidth, Samples};
 use std::{
     fs::File,
     io::{BufReader, BufWriter, Read, Seek, Write},
+    ops::Range,
     path::Path,
     sync::Arc,
 };
@@ -34,6 +36,28 @@ pub fn channel_enabled(mask: u16, pin: usize) -> bool {
 
 pub fn channel_indices(mask: u16) -> impl Iterator<Item = usize> {
     (0..u16::BITS as usize).filter(move |&pin| channel_enabled(mask, pin))
+}
+
+#[derive(Clone, Copy)]
+pub enum SampleQuery {
+    Equal(u16, u16),
+    Different(u16, u16),
+}
+
+impl SampleQuery {
+    fn matches(self, sample: u16) -> bool {
+        match self {
+            Self::Equal(mask, value) => sample & mask == value,
+            Self::Different(mask, value) => sample & mask != value,
+        }
+    }
+
+    fn possible(self, (high, low): Summary) -> bool {
+        match self {
+            Self::Equal(mask, value) => ((value & !high) | (!value & low)) & mask == 0,
+            Self::Different(mask, value) => ((high ^ value) | (low ^ value)) & mask != 0,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -138,6 +162,31 @@ impl Capture {
             }
             Data::Disk(recording) => recording.next_change(index, mask, end),
         }
+    }
+
+    pub fn search(
+        &self,
+        range: Range<usize>,
+        query: SampleQuery,
+        backwards: bool,
+    ) -> Option<usize> {
+        let range = range.start..range.end.min(self.len());
+        match &self.data {
+            Data::Memory { samples, summaries } => {
+                summaries.search(samples, range, query, backwards)
+            }
+            Data::Disk(recording) => recording.search(range, query, backwards),
+        }
+    }
+
+    pub fn previous_edge(&self, at: usize, mask: u16, limit: usize) -> Option<usize> {
+        let at = at.min(self.len() - 1);
+        self.search(
+            limit..at,
+            SampleQuery::Different(mask, self.mask(at) & mask),
+            true,
+        )
+        .map(|sample| sample + 1)
     }
 
     fn visit_changes(
@@ -317,6 +366,72 @@ impl<const TILE: usize> Summaries<TILE> {
     fn differs(&self, index: usize, mask: u16, value: u16) -> bool {
         let (high, low) = self.levels[0][index];
         ((high ^ value) | (low ^ value)) & mask != 0
+    }
+
+    fn candidate(&self, tiles: Range<usize>, query: SampleQuery, backwards: bool) -> Option<usize> {
+        let Range { start, end } = tiles;
+        if backwards {
+            let mut stop = end;
+            while stop > start {
+                if query.possible(self.levels[0][stop - 1]) {
+                    return Some(stop - 1);
+                }
+                let mut span = 1;
+                for level in &self.levels[1..] {
+                    let larger = span * BLOCK;
+                    if larger > stop - start || !stop.is_multiple_of(larger) {
+                        break;
+                    }
+                    if query.possible(level[stop / larger - 1]) {
+                        break;
+                    }
+                    span = larger;
+                }
+                stop -= span;
+            }
+        } else {
+            let mut start = start;
+            while start < end {
+                if query.possible(self.levels[0][start]) {
+                    return Some(start);
+                }
+                start += self.span(start, end, |summary| !query.possible(summary)).0;
+            }
+        }
+        None
+    }
+
+    fn search(
+        &self,
+        samples: &Samples,
+        mut range: Range<usize>,
+        query: SampleQuery,
+        backwards: bool,
+    ) -> Option<usize> {
+        while range.start < range.end {
+            let tile = self.candidate(
+                range.start / TILE..range.end.div_ceil(TILE),
+                query,
+                backwards,
+            )?;
+            let start = range.start.max(tile * TILE);
+            let end = range.end.min((tile + 1) * TILE);
+            if backwards {
+                if let Some(at) = (start..end)
+                    .rev()
+                    .find(|&at| query.matches(samples.value(at)))
+                {
+                    return Some(at);
+                }
+                range.end = start;
+            } else {
+                if let Some(at) = (start..end).find(|&at| query.matches(samples.value(at))) {
+                    return Some(at);
+                }
+                range.start = end;
+            }
+        }
+        None
     }
 
     fn skip_equal(&self, mut first: usize, end: usize, mask: u16, value: u16) -> usize {
