@@ -23,7 +23,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -52,6 +52,7 @@ enum Message {
     Decode(u64, Result<(Vec<Event>, bool), String>),
     Saved(Result<String, String>),
     VcdExported(Result<bool, String>),
+    PacketsExported(Result<String, String>),
     WaveResult(wave_tools::Completed),
     Compared(Result<Box<analysis::Comparison>, String>),
 }
@@ -83,6 +84,7 @@ pub struct App {
     scan_running: bool,
     capture_job: CaptureJob,
     exporting_vcd: Option<Arc<capture::vcd::ExportProgress>>,
+    packet_export: Option<Arc<AtomicBool>>,
     wave_tools: wave_tools::Tools,
     layout_open: bool,
     comparison: Option<Box<analysis::Comparison>>,
@@ -154,6 +156,7 @@ impl App {
             scan_running: false,
             capture_job: CaptureJob::Idle,
             exporting_vcd: None,
+            packet_export: None,
             wave_tools: wave_tools::Tools::default(),
             layout_open: false,
             comparison: None,
@@ -288,6 +291,13 @@ impl App {
                         Ok(true) => self.report("VCD waveform exported", false),
                         Ok(false) => self.report("VCD export cancelled", false),
                         Err(error) => self.report(format!("VCD export failed. {error}"), true),
+                    }
+                }
+                Message::PacketsExported(result) => {
+                    self.packet_export = None;
+                    match result {
+                        Ok(status) => self.report(status, false),
+                        Err(error) => self.report(error, true),
                     }
                 }
                 Message::WaveResult(completed) => self.finish_wave_tool(completed),
@@ -1044,6 +1054,12 @@ impl App {
                         let status = read_error.as_deref().unwrap_or_else(|| {
                             if let Some(status) = exporting.as_deref() {
                                 status
+                            } else if let Some(cancel) = &self.packet_export {
+                                if cancel.load(Ordering::Relaxed) {
+                                    "Cancelling packet export…"
+                                } else {
+                                    "Exporting decoded packets…"
+                                }
                             } else if self.truncated && !self.error && !self.capture_job.busy() {
                                 "Packet view capped · use Decode range to inspect later traffic"
                             } else {

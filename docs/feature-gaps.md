@@ -75,7 +75,7 @@ The headless screen profile measured 0.440 ms p95 for the stationary decoded vie
 
 The packet toolbar decodes the visible time range or the A/B interval, and can search the entire capture using the packet text and protocol filter. Range decode walks the earlier signal context to preserve protocol framing and only formats events that overlap the range. The table retains its bounded display limit. **Export all matches** streams CSV beyond that limit in decoder order, with rows in time order within each decoder.
 
-A simulated SPI stream with more than 100,000 words verifies the table limit, a late time range, a unique match beyond the limit, and uncapped streaming. Resumable decoder checkpoints and time-order merging across decoders in the uncapped export remain open.
+A simulated SPI stream with more than 100,000 words verifies the table limit, a late time range, a unique match beyond the limit, and uncapped streaming. Enter in the packet filter runs a full-capture search. The packet menu can cancel a decode or an uncapped export, and both CSV exports replace the destination only after a successful write. Resumable decoder checkpoints and time-order merging across decoders in the uncapped export remain open.
 
 ### 5. Compound triggers
 

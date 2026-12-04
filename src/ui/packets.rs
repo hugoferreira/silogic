@@ -12,7 +12,10 @@ use silogic_controls::{
 };
 use std::{
     io::{BufWriter, Write},
-    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
 };
 
 impl App {
@@ -30,9 +33,10 @@ impl App {
             let rate = self.capture.rate;
             self.worker(ctx, move || {
                 Message::Saved(
-                    export(&path, rate, &rows)
-                        .map(|_| "Decoded data exported".into())
-                        .map_err(|e| e.to_string()),
+                    library::write_atomic(&path, |file| {
+                        export(file, rate, &rows).map_err(|err| err.to_string())
+                    })
+                    .map(|()| "Decoded data exported".into()),
                 )
             });
         }
@@ -57,19 +61,26 @@ impl App {
                 text: text.clone(),
             },
         };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.packet_export = Some(cancel.clone());
         self.report("Exporting decoded packets…", false);
         self.worker(ctx, move || {
+            let cancelled = || cancel.load(Relaxed);
+            let mut stopped = false;
             let result = library::write_atomic(&path, |file| {
                 let capture = capture.background_reader().map_err(|err| err.to_string())?;
                 let mut output = BufWriter::new(file);
                 writeln!(output, "Start (s),End (s),Protocol,Value,Details,Decoder")
                     .map_err(|err| err.to_string())?;
                 for (index, decoder) in decoders.iter().enumerate() {
+                    if cancelled() {
+                        break;
+                    }
                     if protocol.is_some_and(|p| decoder.protocol != p) {
                         continue;
                     }
                     let mut error = None;
-                    decode::visit(&capture, decoder, index, &scope, &|| false, |event| {
+                    decode::visit(&capture, decoder, index, &scope, &cancelled, |event| {
                         if matches!(&scope, Scope::Time(_)) && !event.matches(protocol, &text) {
                             return true;
                         }
@@ -85,9 +96,21 @@ impl App {
                         return Err(error);
                     }
                 }
-                output.flush().map_err(|err| err.to_string())
+                if !cancelled() {
+                    output.flush().map_err(|err| err.to_string())?;
+                }
+                stopped = cancelled();
+                if stopped {
+                    Err("Packet export cancelled".into())
+                } else {
+                    Ok(())
+                }
             });
-            Message::Saved(result.map(|()| "Decoded data exported".into()))
+            Message::PacketsExported(if stopped {
+                Ok("Packet export cancelled".into())
+            } else {
+                result.map(|()| "Decoded data exported".into())
+            })
         });
     }
 
@@ -149,26 +172,42 @@ impl App {
                 self.decode_scope = scope;
                 self.decode(ctx);
             }
-            ui.separator();
-            if ui
-                .add_enabled(
-                    !self.filtered.is_empty(),
-                    Command::new("Export displayed rows…").icon(Icon::Download),
-                )
-                .clicked()
-            {
+            if self.decoding && ui.add(Command::new("Cancel decode")).clicked() {
                 ui.close();
-                self.csv(ctx);
+                self.decoder_generation.fetch_add(1, Relaxed);
+                self.decoding = false;
+                self.report("Packet decode cancelled", false);
             }
-            if ui
-                .add_enabled(
-                    !self.decoders.is_empty(),
-                    Command::new("Export all matches…").icon(Icon::Download),
-                )
-                .clicked()
-            {
-                ui.close();
-                self.export_all_packets(ctx);
+            ui.separator();
+            if let Some(cancel) = &self.packet_export {
+                if ui
+                    .add_enabled(!cancel.load(Relaxed), Command::new("Cancel packet export"))
+                    .clicked()
+                {
+                    cancel.store(true, Relaxed);
+                    ui.close();
+                }
+            } else {
+                if ui
+                    .add_enabled(
+                        !self.filtered.is_empty(),
+                        Command::new("Export displayed rows…").icon(Icon::Download),
+                    )
+                    .clicked()
+                {
+                    ui.close();
+                    self.csv(ctx);
+                }
+                if ui
+                    .add_enabled(
+                        !self.decoders.is_empty(),
+                        Command::new("Export all matches…").icon(Icon::Download),
+                    )
+                    .clicked()
+                {
+                    ui.close();
+                    self.export_all_packets(ctx);
+                }
             }
         });
     }
@@ -208,15 +247,27 @@ impl App {
                             }
                             analysis_toolbar::Section::Actions => {
                                 self.packet_actions(ui, &ctx, compact);
-                                if ui
+                                let response = ui
                                     .add(
                                         TextEdit::singleline(&mut self.search)
                                             .hint_text("Search packets")
                                             .desired_width(120.0),
                                     )
-                                    .changed()
-                                {
+                                    .on_hover_text("Filter displayed packets, or press Enter to search the entire capture.");
+                                if response.changed() {
                                     self.filter_events();
+                                }
+                                if response.lost_focus()
+                                    && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                                    && !self.decoders.is_empty()
+                                {
+                                    let text = self.search.trim().to_lowercase();
+                                    self.decode_scope = if text.is_empty() && self.filter.is_none() {
+                                        Scope::Full
+                                    } else {
+                                        Scope::Search { protocol: self.filter, text }
+                                    };
+                                    self.decode(&ctx);
                                 }
                             }
                         },
@@ -330,8 +381,8 @@ impl App {
     }
 }
 
-fn export(path: &Path, rate: u64, rows: &[Event]) -> std::io::Result<()> {
-    let mut output = BufWriter::new(std::fs::File::create(path)?);
+fn export(file: &mut std::fs::File, rate: u64, rows: &[Event]) -> std::io::Result<()> {
+    let mut output = BufWriter::new(file);
     writeln!(output, "Start (s),End (s),Protocol,Value,Details")?;
     for row in rows {
         write_row(&mut output, rate, row, false)?;

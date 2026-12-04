@@ -121,9 +121,20 @@ impl Event {
     pub fn matches(&self, protocol: Option<Protocol>, text: &str) -> bool {
         protocol.is_none_or(|protocol| self.protocol == protocol)
             && (text.is_empty()
-                || self.value.to_lowercase().contains(text)
-                || self.detail.to_lowercase().contains(text)
-                || self.protocol.name().to_lowercase().contains(text))
+                || contains_folded(&self.value, text)
+                || contains_folded(&self.detail, text)
+                || contains_folded(self.protocol.name(), text))
+    }
+}
+
+fn contains_folded(value: &str, query: &str) -> bool {
+    if value.is_ascii() && query.is_ascii() {
+        value
+            .as_bytes()
+            .windows(query.len())
+            .any(|candidate| candidate.eq_ignore_ascii_case(query.as_bytes()))
+    } else {
+        value.to_lowercase().contains(query)
     }
 }
 
@@ -443,6 +454,24 @@ pub fn demo_decoders() -> Vec<Decoder> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packet_filter_preserves_case_insensitive_and_unicode_matches() {
+        let event = Event {
+            start: 0,
+            end: 1,
+            decoder: 0,
+            protocol: Protocol::I2c,
+            value: "0xF0".into(),
+            detail: "Data · NACK".into(),
+            warning: false,
+        };
+        assert!(event.matches(Some(Protocol::I2c), "i²c"));
+        assert!(event.matches(None, "0xf0"));
+        assert!(event.matches(None, "· nack"));
+        assert!(!event.matches(Some(Protocol::Spi), "0xf0"));
+        assert!(!event.matches(None, "acknowledged"));
+    }
 
     #[test]
     fn long_decode_finds_and_streams_packets_past_the_display_limit() {
