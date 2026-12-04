@@ -73,9 +73,9 @@ The headless screen profile measured 0.440 ms p95 for the stationary decoded vie
 
 ### 4. Long-recording decode and export
 
-The packet toolbar decodes the visible time range or the A/B interval, and can search the entire capture using the packet text and protocol filter. Range decode walks the earlier signal context to preserve protocol framing and only formats events that overlap the range. The table retains its bounded display limit. **Export all matches** streams CSV beyond that limit in decoder order, with rows in time order within each decoder.
+The packet toolbar decodes the visible time range or the A/B interval, and can search the entire capture using the packet text and protocol filter. Range decode walks the earlier signal context to preserve protocol framing and only formats events that overlap the range. The table retains its bounded display limit. **Export all matches** streams CSV beyond that limit in timestamp order. Exports with multiple decoders use a temporary file beside the destination and merge with bounded memory. Equal timestamps retain decoder order.
 
-A simulated SPI stream with more than 100,000 words verifies the table limit, a late time range, a unique match beyond the limit, and uncapped streaming. Enter in the packet filter runs a full-capture search. The packet menu can cancel a decode or an uncapped export, and both CSV exports replace the destination only after a successful write. Resumable decoder checkpoints and time-order merging across decoders in the uncapped export remain open.
+A simulated SPI stream with more than 100,000 words verifies the table limit, a late time range, a unique match beyond the limit, and uncapped streaming. A second replay verifies timestamp ordering and ties across two decoders. Enter in the packet filter runs a full-capture search. The packet menu can cancel a decode or an uncapped export, and both CSV exports replace the destination only after a successful write. Resumable decoder checkpoints remain open.
 
 ### 5. Compound triggers
 

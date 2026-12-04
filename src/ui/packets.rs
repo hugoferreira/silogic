@@ -12,6 +12,7 @@ use silogic_controls::{
 };
 use std::{
     io::{BufWriter, Write},
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -52,14 +53,13 @@ impl App {
         };
         let capture = self.capture.clone();
         let decoders = self.decoders.clone();
-        let text = self.search.trim().to_lowercase();
-        let protocol = self.filter;
-        let scope = match &self.decode_scope {
-            Scope::Time(range) => Scope::Time(range.clone()),
-            _ => Scope::Search {
-                protocol,
-                text: text.clone(),
+        let selection = decode::csv::Selection {
+            range: match &self.decode_scope {
+                Scope::Time(range) => Some(range.clone()),
+                _ => None,
             },
+            protocol: self.filter,
+            text: self.search.trim().to_lowercase(),
         };
         let cancel = Arc::new(AtomicBool::new(false));
         self.packet_export = Some(cancel.clone());
@@ -69,42 +69,29 @@ impl App {
             let mut stopped = false;
             let result = library::write_atomic(&path, |file| {
                 let capture = capture.background_reader().map_err(|err| err.to_string())?;
-                let mut output = BufWriter::new(file);
-                writeln!(output, "Start (s),End (s),Protocol,Value,Details,Decoder")
-                    .map_err(|err| err.to_string())?;
-                for (index, decoder) in decoders.iter().enumerate() {
+                let folder = path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                decode::csv::all(
+                    &capture,
+                    &decoders,
+                    &selection,
+                    folder,
+                    BufWriter::new(file),
+                    &cancelled,
+                )
+                .and_then(|()| {
                     if cancelled() {
-                        break;
+                        Err(std::io::ErrorKind::Interrupted.into())
+                    } else {
+                        Ok(())
                     }
-                    if protocol.is_some_and(|p| decoder.protocol != p) {
-                        continue;
-                    }
-                    let mut error = None;
-                    decode::visit(&capture, decoder, index, &scope, &cancelled, |event| {
-                        if matches!(&scope, Scope::Time(_)) && !event.matches(protocol, &text) {
-                            return true;
-                        }
-                        if let Err(err) = write_row(&mut output, capture.rate, &event, true) {
-                            error = Some(err);
-                        }
-                        error.is_none()
-                    });
-                    if let Some(error) = error {
-                        return Err(error.to_string());
-                    }
-                    if let Some(error) = capture.read_error() {
-                        return Err(error);
-                    }
-                }
-                if !cancelled() {
-                    output.flush().map_err(|err| err.to_string())?;
-                }
-                stopped = cancelled();
-                if stopped {
-                    Err("Packet export cancelled".into())
-                } else {
-                    Ok(())
-                }
+                })
+                .map_err(|err| {
+                    stopped = cancelled() && err.kind() == std::io::ErrorKind::Interrupted;
+                    err.to_string()
+                })
             });
             Message::PacketsExported(if stopped {
                 Ok("Packet export cancelled".into())
@@ -380,28 +367,7 @@ fn export(file: &mut std::fs::File, rate: u64, rows: &[Event]) -> std::io::Resul
     let mut output = BufWriter::new(file);
     writeln!(output, "Start (s),End (s),Protocol,Value,Details")?;
     for row in rows {
-        write_row(&mut output, rate, row, false)?;
+        decode::csv::row(&mut output, rate, row, false)?;
     }
     output.flush()
-}
-
-fn write_row(
-    mut output: impl Write,
-    rate: u64,
-    row: &Event,
-    include_decoder: bool,
-) -> std::io::Result<()> {
-    write!(
-        output,
-        "{:.12},{:.12},{},\"{}\",\"{}\"",
-        row.start as f64 / rate as f64,
-        row.end as f64 / rate as f64,
-        row.protocol.name(),
-        row.value.replace('"', "\"\""),
-        row.detail.replace('"', "\"\"")
-    )?;
-    if include_decoder {
-        write!(output, ",{}", row.decoder + 1)?;
-    }
-    writeln!(output)
 }

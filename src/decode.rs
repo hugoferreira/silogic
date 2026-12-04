@@ -1,3 +1,5 @@
+pub mod csv;
+
 use crate::capture::{Capture, channel_enabled};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
