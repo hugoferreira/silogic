@@ -87,7 +87,7 @@ USB replay covers short, overlong, unqualified, and accepted pulses split across
 
 Use **Inspect → Analysis layout** to rename and reorder channels, add a bus with its bit order and display radix, or place a named bookmark. **File → Save analysis session** packs the capture, layout, decoder mappings, A/B markers, and current zoom into one `.slsession` file. Indexed traces reopen directly from the session, and VCD export uses the configured channel aliases. **File → Compare with capture** opens a second waveform with independent navigation.
 
-A simulated indexed recording was reopened after deleting its original file and exported back to the same native bytes. A macOS render confirmed restored channel ordering, aliases, bus values, bookmarks, and timing markers. Linked comparison navigation and saving both captures into one comparison session remain open.
+A simulated indexed recording was reopened after deleting its original file and exported back to the same native bytes. A macOS render confirmed restored channel ordering, aliases, bus values, bookmarks, and timing markers. **Link time** synchronizes panning and zooming across sample rates. Dense bus views use activity summaries and continue showing stable values after a burst. Saving both captures into one comparison session remains open.
 
 ### 7. Live waveform preview
 

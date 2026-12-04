@@ -15,6 +15,7 @@ use std::sync::Arc;
 pub(super) struct Comparison {
     capture: Arc<Capture>,
     nav: Navigation,
+    linked: bool,
 }
 
 impl App {
@@ -62,12 +63,17 @@ impl App {
                 session::open(&path).map(|(capture, state)| {
                     let mut nav = Navigation::new(capture.len());
                     nav.restore(state.view, state.layout, state.markers);
-                    Comparison { capture, nav }
+                    Comparison {
+                        capture,
+                        nav,
+                        linked: false,
+                    }
                 })
             } else {
                 capture::open(&path).map(|capture| Comparison {
                     nav: Navigation::new(capture.len()),
                     capture,
+                    linked: false,
                 })
             };
             Message::Compared(result.map(Box::new))
@@ -86,13 +92,31 @@ impl App {
                 trailing(ui, |ui| {
                     close = ui
                         .add(Command::icon_only("Close comparison", Icon::Close))
+                        .clicked();
+                    if ui
+                        .add(
+                            Command::new("Link time")
+                                .selected(reference.linked)
+                                .tooltip("Pan and zoom both captures on the same time axis"),
+                        )
                         .clicked()
+                    {
+                        reference.linked = !reference.linked;
+                    }
                 });
             })
             .response
             .rect;
         let canvas = Rect::from_min_max(egui::pos2(bounds.left(), bar.bottom()), bounds.max);
         reference.nav.tick(ui.input(|input| input.time));
+        if reference.linked {
+            reference.nav.synchronize(
+                self.nav
+                    .view
+                    .at_rate(self.capture.rate, reference.capture.rate),
+            );
+        }
+        let before = reference.nav.view;
         child(ui, canvas, "reference trace", |ui| {
             waveform::draw(
                 ui,
@@ -107,6 +131,14 @@ impl App {
                 },
             );
         });
+        if reference.linked && reference.nav.view != before {
+            self.nav.set_view(
+                reference
+                    .nav
+                    .view
+                    .at_rate(reference.capture.rate, self.capture.rate),
+            );
+        }
         if close {
             self.comparison = None;
         }

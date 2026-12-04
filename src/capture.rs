@@ -550,6 +550,7 @@ pub fn open(path: &Path) -> Result<Arc<Capture>, String> {
 
 pub fn open_native(mut file: File, title: String, base: u64) -> std::io::Result<Capture> {
     let mut magic = [0; 8];
+    file.seek(std::io::SeekFrom::Start(base))?;
     file.read_exact(&mut magic)?;
     file.seek(std::io::SeekFrom::Start(base))?;
     if magic == indexed::MAGIC {

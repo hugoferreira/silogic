@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::sync::{Arc, Weak};
 
 use crate::{
@@ -55,6 +56,16 @@ pub struct View {
     pub span: f64,
 }
 
+impl View {
+    pub fn at_rate(self, source: u64, target: u64) -> Self {
+        let ratio = target as f64 / source as f64;
+        Self {
+            first: self.first * ratio,
+            span: self.span * ratio,
+        }
+    }
+}
+
 pub struct Navigation {
     pub view: View,
     previous: Vec<View>,
@@ -95,11 +106,23 @@ impl Navigation {
         }
     }
 
-    fn change(&mut self, first: f64, span: f64, gesture_time: Option<f64>) {
+    fn bounded(&self, first: f64, span: f64) -> View {
         let total = self.total as f64;
         let span = span.clamp(total.min(8.0), total);
         let first = first.clamp(0.0, (total - span).max(0.0));
-        let view = View { first, span };
+        View { first, span }
+    }
+
+    pub fn synchronize(&mut self, view: View) {
+        self.view = self.bounded(view.first, view.span);
+    }
+
+    pub fn set_view(&mut self, view: View) {
+        self.change(view.first, view.span, None);
+    }
+
+    fn change(&mut self, first: f64, span: f64, gesture_time: Option<f64>) {
+        let view = self.bounded(first, span);
         if view == self.view {
             return;
         }
@@ -788,46 +811,71 @@ fn paint_bus(painter: &Painter, capture: &Capture, bus: &Bus, axis: TimeAxis, la
     let mut at = axis.sample(axis.plot.left());
     let stop = axis.end();
     let painter = painter.with_clip_rect(axis.plot);
-    let budget = (axis.plot.width() as usize / 3).clamp(8, 256);
+    let draw = |range: Range<usize>, value: Option<u16>| {
+        let left = axis.x(range.start as f64).max(axis.plot.left());
+        let right = axis.x(range.end as f64).min(axis.plot.right());
+        let bounds = Rect::from_min_max(pos2(left, y - 9.0), pos2(right, y + 9.0));
+        if let Some(value) = value {
+            painter.rect_stroke(bounds, 2, Stroke::new(1.0, color), StrokeKind::Inside);
+            if bounds.width() >= 24.0 {
+                let label = bus.value(value);
+                if bounds.width() >= 6.5 * label.len() as f32 + 4.0 {
+                    painter.text(
+                        bounds.center(),
+                        Align2::CENTER_CENTER,
+                        label,
+                        FontId::monospace(10.0),
+                        color,
+                    );
+                }
+            }
+        } else {
+            painter.rect_filled(bounds, 2, color.gamma_multiply(0.18));
+        }
+    };
+    let samples_per_point = axis.view.span / f64::from(axis.plot.width().max(1.0));
+    let budget = if samples_per_point > 128.0 {
+        0
+    } else {
+        (axis.plot.width() as usize / 3).clamp(8, 256)
+    };
     for _ in 0..budget {
         let next = capture.next_change_before(at, mask, stop).unwrap_or(stop);
-        let left = axis.x(at as f64).max(axis.plot.left());
-        let right = axis.x(next as f64).min(axis.plot.right());
-        let bounds = Rect::from_min_max(pos2(left, y - 9.0), pos2(right, y + 9.0));
-        painter.rect_stroke(bounds, 2, Stroke::new(1.0, color), StrokeKind::Inside);
-        if bounds.width() >= 24.0 {
-            let label = bus.value(capture.mask(at));
-            if bounds.width() >= 6.5 * label.len() as f32 + 4.0 {
-                painter.text(
-                    bounds.center(),
-                    Align2::CENTER_CENTER,
-                    label,
-                    FontId::monospace(10.0),
-                    color,
-                );
-            }
-        }
+        draw(at..next, Some(capture.mask(at) & mask));
         at = next;
         if at >= stop {
             return;
         }
     }
-    let bounds = Rect::from_min_max(
-        pos2(axis.x(at as f64).max(axis.plot.left()), y - 9.0),
-        pos2(axis.plot.right(), y + 9.0),
-    );
-    painter.rect_filled(bounds, 2, color.gamma_multiply(0.18));
-    if bounds.width() > 130.0 {
-        painter.text(
-            bounds.center(),
-            Align2::CENTER_CENTER,
-            "Zoom in for bus values",
-            FontId::proportional(11.0),
-            color,
-        );
+    let stride = (samples_per_point * 3.0).ceil() as usize;
+    for (span, level) in bus_columns(capture, at..stop, mask, stride.max(1)) {
+        draw(span, level);
     }
 }
 
+fn bus_columns(
+    capture: &Capture,
+    range: Range<usize>,
+    mask: u16,
+    stride: usize,
+) -> impl Iterator<Item = (Range<usize>, Option<u16>)> + '_ {
+    let end = range.end;
+    let mut columns = range
+        .step_by(stride)
+        .map(move |start| {
+            let stop = start.saturating_add(stride).min(end);
+            let (high, activity) = capture.bucket(start, stop);
+            (start..stop, (activity & mask == 0).then_some(high & mask))
+        })
+        .peekable();
+    std::iter::from_fn(move || {
+        let (mut range, level) = columns.next()?;
+        while let Some((next, _)) = columns.next_if(|(_, state)| *state == level) {
+            range.end = next.end;
+        }
+        Some((range, level))
+    })
+}
 fn snap_edge(capture: &Capture, sample: usize, pin: usize, radius: usize) -> Option<usize> {
     let mask = 1 << pin;
     let previous = capture.previous_edge(sample, mask, sample.saturating_sub(radius + 1));
@@ -1600,5 +1648,51 @@ mod tests {
             output.textures_delta.clear();
         }
         assert_eq!((nav.view.first, nav.view.span), (750.0, 100.0));
+    }
+
+    #[test]
+    fn dense_bus_columns_preserve_quiet_values_after_a_burst() {
+        let values = (0..256)
+            .map(|sample| {
+                if sample < 64 {
+                    (sample & 3) as u16
+                } else if sample < 192 {
+                    2
+                } else {
+                    1
+                }
+            })
+            .collect::<Vec<_>>();
+        let capture = Capture::new(
+            "Bus".into(),
+            10_000_000,
+            vec!["D0".into(), "D1".into()],
+            values,
+        );
+        assert_eq!(
+            bus_columns(&capture, 0..256, 3, 32).collect::<Vec<_>>(),
+            [(0..64, None), (64..192, Some(2)), (192..256, Some(1))]
+        );
+    }
+
+    #[test]
+    fn linked_views_match_elapsed_time_at_different_sample_rates() {
+        let mut main = Navigation::new(1600);
+        main.set_view(View {
+            first: 550.0,
+            span: 500.0,
+        });
+        let mut reference = Navigation::new(3200);
+        reference.synchronize(main.view.at_rate(50_000_000, 100_000_000));
+        assert_eq!(
+            (reference.view.first, reference.view.span),
+            (1100.0, 1000.0)
+        );
+        assert!(!reference.can_undo());
+        reference.pan_key(0.1);
+        main.set_view(reference.view.at_rate(100_000_000, 50_000_000));
+        assert_eq!((main.view.first, main.view.span), (600.0, 500.0));
+        main.undo();
+        assert_eq!(main.view.first, 550.0);
     }
 }
