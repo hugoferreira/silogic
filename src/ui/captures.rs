@@ -296,7 +296,10 @@ impl App {
     ) {
         let history_index = match std::mem::take(&mut self.capture_job) {
             CaptureJob::Opening { history_index } => history_index,
-            CaptureJob::Recording { .. } => None,
+            CaptureJob::Recording { .. } => {
+                self.frozen_preview = None;
+                None
+            }
             CaptureJob::Idle => return,
         };
         let saved_or_cancelled = !matches!(result, Err(CaptureError::Failed(_)));

@@ -91,6 +91,7 @@ pub struct App {
     opening_comparison: bool,
     show_live: bool,
     live_drawing: waveform::LiveDrawing,
+    frozen_preview: Option<Arc<crate::device::continuous::Preview>>,
     close_after_recording: bool,
     status: String,
     error: bool,
@@ -163,6 +164,7 @@ impl App {
             opening_comparison: false,
             show_live: true,
             live_drawing: waveform::LiveDrawing::default(),
+            frozen_preview: None,
             close_after_recording: false,
             status: "Example capture".into(),
             error: false,
@@ -523,6 +525,31 @@ impl App {
                         self.show_live = !self.show_live;
                     }
                     if self.show_live {
+                        let frozen = self.frozen_preview.is_some();
+                        let label = if frozen {
+                            "Resume preview"
+                        } else {
+                            "Freeze preview"
+                        };
+                        let have_preview = self
+                            .continuous_progress()
+                            .is_some_and(|progress| progress.has_preview());
+                        if ui
+                            .add_enabled(
+                                have_preview,
+                                Command::new(label).selected(frozen).tooltip(
+                                    "Hold the displayed waveform while acquisition continues",
+                                ),
+                            )
+                            .clicked()
+                        {
+                            self.frozen_preview = if frozen {
+                                None
+                            } else {
+                                self.continuous_progress()
+                                    .and_then(|progress| progress.preview())
+                            };
+                        }
                         return;
                     }
                     divider(ui);
@@ -1175,9 +1202,10 @@ impl App {
                 }
                 child(ui, canvas, "wave", |ui| {
                     if live {
-                        let preview = self
-                            .continuous_progress()
-                            .and_then(|progress| progress.preview());
+                        let preview = self.frozen_preview.clone().or_else(|| {
+                            self.continuous_progress()
+                                .and_then(|progress| progress.preview())
+                        });
                         self.live_drawing.draw(ui, canvas, preview.as_ref());
                         return;
                     }

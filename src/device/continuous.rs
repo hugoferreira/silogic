@@ -155,6 +155,10 @@ fn pipe(
     let (send, queued) = mpsc::sync_channel(BUFFERS);
     let (recycle, free) = mpsc::sync_channel(BUFFERS);
     let capacity = chunk_samples(width);
+    let inputs = writer.inputs();
+    // At lower rates the first full disk block can take a substantial fraction
+    // of a second. Use one bounded prefix from the first USB transfer.
+    let mut need_startup = capacity as u64 > progress.rate / 20;
     for _ in 0..BUFFERS {
         let buffer = RecordingBuffer::new(width, capacity, progress)?;
         recycle.send(buffer).expect("buffer pool is connected");
@@ -171,7 +175,7 @@ fn pipe(
         let disk = scope.spawn(move || {
             let mut fault = None;
             let mut next_report = Instant::now() + USAGE_INTERVAL;
-            let mut live = preview::Rolling::new(progress.rate, writer.inputs());
+            let mut live = preview::Rolling::new(progress.rate, inputs);
             let mut waiting_for_first_block = true;
             loop {
                 let remaining = next_report.saturating_duration_since(Instant::now());
@@ -210,7 +214,19 @@ fn pipe(
             progress.finish(result.as_ref().ok().and_then(|(file, _)| file.as_ref()));
             result
         });
-        let result = receive(&mut |samples| pool.push(samples));
+        let result = receive(&mut |samples| {
+            pool.push(samples)?;
+            if need_startup && !samples.is_empty() {
+                need_startup = false;
+                let snapshot = preview::startup(progress.rate, inputs, samples);
+                if let Ok(mut slot) = progress.preview.try_lock()
+                    && slot.is_none()
+                {
+                    *slot = Some(Arc::new(snapshot));
+                }
+            }
+            Ok(())
+        });
         if result
             .as_ref()
             .is_err_and(|error| !matches!(error, Error::Cancelled))
@@ -490,6 +506,27 @@ mod tests {
         pool.finish().unwrap();
         assert_eq!(queued.recv().unwrap().samples.bytes(), &[3, 4]);
         assert!(queued.recv().is_err());
+    }
+
+    #[test]
+    fn slow_capture_previews_first_transfer_before_a_disk_block_fills() {
+        let dir = tempfile::tempdir().unwrap();
+        let progress = Progress::new(5);
+        let width = SampleWidth::Nibble;
+        let writer = Writer::new(dir.path(), width, progress.rate, 3).unwrap();
+        let bytes = [0x10, 0x20, 0x00];
+        let (file, error) = pipe(writer, width, &progress, |send| {
+            send(SampleSlice::from_bytes(width, &bytes).unwrap())?;
+            let preview = progress.preview().unwrap();
+            assert_eq!(preview.end, 6);
+            assert_eq!(preview.bins[0].ever_high, 3);
+            assert_eq!(preview.bins[0].always_high, 0);
+            assert_eq!(progress.usage().samples, 0);
+            Ok(())
+        })
+        .unwrap();
+        assert!(error.is_none());
+        assert_eq!(capture::open(file.unwrap().path()).unwrap().len(), 6);
     }
 
     #[test]

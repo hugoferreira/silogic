@@ -1,4 +1,5 @@
 use crate::capture::indexed::TILE;
+use slogic_usb::SampleSlice;
 use std::collections::VecDeque;
 
 const BINS: usize = 512;
@@ -26,6 +27,34 @@ pub struct Preview {
     pub first: usize,
     pub end: usize,
     pub bins: Vec<Bin>,
+}
+
+pub(super) fn startup(rate: u64, inputs: u16, samples: SampleSlice<'_>) -> Preview {
+    let end = samples.len().min(16_384);
+    let bins = (0..end)
+        .step_by(64)
+        .map(|start| {
+            let stop = (start + 64).min(end);
+            let (ever_high, always_high) = samples
+                .slice(start..stop)
+                .iter()
+                .fold((0, u16::MAX), |(high, low), sample| {
+                    (high | sample, low & sample)
+                });
+            Bin {
+                count: stop - start,
+                ever_high,
+                always_high,
+            }
+        })
+        .collect();
+    Preview {
+        rate,
+        inputs,
+        first: 0,
+        end,
+        bins,
+    }
 }
 
 pub(super) struct Rolling {
