@@ -1,8 +1,9 @@
 use std::sync::{Arc, Weak};
 
 use crate::{
-    capture::{Capture, channel_indices},
+    capture::Capture,
     decode::{Event, Protocol},
+    session::{Bus, Layout},
     ui::protocol_color,
 };
 use eframe::egui::{
@@ -45,7 +46,7 @@ pub fn channel_color(pin: usize) -> Color32 {
     PALETTE[pin % PALETTE.len()]
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct View {
     pub first: f64,
     pub span: f64,
@@ -65,6 +66,7 @@ pub struct Navigation {
     pub b: Option<usize>,
     pub reveal_packet: bool,
     pub search_hit: Option<usize>,
+    pub layout: Layout,
 }
 
 impl Navigation {
@@ -86,6 +88,7 @@ impl Navigation {
             b: None,
             reveal_packet: false,
             search_hit: None,
+            layout: Layout::default(),
         }
     }
 
@@ -179,6 +182,15 @@ impl Navigation {
 
     pub fn jump_to_trigger(&mut self, sample: usize) {
         self.jump(sample, self.view.span.min(self.total as f64 / 16.0));
+    }
+
+    pub fn restore(&mut self, view: View, layout: Layout, markers: [Option<usize>; 2]) {
+        if view.first.is_finite() && view.span.is_finite() {
+            self.change(view.first, view.span, None);
+            self.previous.clear();
+        }
+        self.layout = layout;
+        [self.a, self.b] = markers;
     }
 
     fn mark(&mut self, pos: usize) {
@@ -359,8 +371,14 @@ pub fn draw(
     };
     let channel_top = trace.top() + band_height;
     let area_height = (trace.bottom() - channel_top).max(12.0);
-    let row_height = (area_height / capture.channel_count() as f32).clamp(34.0, 67.0);
-    let limit = (row_height * capture.channel_count() as f32 - area_height).max(0.0);
+    let mut pins = [u8::MAX; 16];
+    for (row, pin) in nav.layout.pins(capture.enabled_channels).enumerate() {
+        pins[row] = pin as u8;
+    }
+    let pin_count = capture.channel_count();
+    let row_count = pin_count + nav.layout.buses.len();
+    let row_height = (area_height / row_count as f32).clamp(34.0, 67.0);
+    let limit = (row_height * row_count as f32 - area_height).max(0.0);
     nav.row_offset = nav.row_offset.clamp(0.0, limit);
     if limit > 0.0 {
         let gutter = Rect::from_min_max(
@@ -418,7 +436,7 @@ pub fn draw(
         pos2(plot.right(), trace.bottom()),
     );
     let rows = painter.with_clip_rect(rows_rect);
-    for row in 0..capture.channel_count() {
+    for row in 0..row_count {
         let y = channel_top + row as f32 * row_height - nav.row_offset;
         if y + row_height < channel_top || y > trace.bottom() {
             continue;
@@ -480,10 +498,17 @@ pub fn draw(
             row_height,
             row_offset: nav.row_offset,
             pixels_per_point,
+            pins,
         },
     );
-    for (row, channel) in channel_indices(capture.enabled_channels).enumerate() {
-        let name = &capture.names[channel];
+    for (row, &pin) in pins[..pin_count].iter().enumerate() {
+        let channel = usize::from(pin);
+        let alias = &nav.layout.aliases[channel];
+        let name = if alias.is_empty() {
+            &capture.names[channel]
+        } else {
+            alias
+        };
         let y = channel_top + row as f32 * row_height - nav.row_offset;
         if y + row_height < channel_top || y > trace.bottom() {
             continue;
@@ -511,6 +536,19 @@ pub fn draw(
                 display,
                 FontId::proportional(11.5),
                 TEXT,
+            );
+        }
+    }
+    for (index, bus) in nav.layout.buses.iter().enumerate() {
+        let y = channel_top + (pin_count + index) as f32 * row_height - nav.row_offset;
+        if y + row_height >= channel_top && y < trace.bottom() {
+            paint_bus(
+                &rows,
+                capture,
+                bus,
+                axis,
+                outer.left(),
+                y + row_height / 2.0,
             );
         }
     }
@@ -604,8 +642,9 @@ pub fn draw(
         let sample = to_sample(pos.x);
         let row = (pos.y - channel_top + nav.row_offset) / row_height;
         let pin = (pos.y >= channel_top)
-            .then(|| channel_indices(capture.enabled_channels).nth(row as usize))
-            .flatten();
+            .then(|| pins[..pin_count].get(row as usize).copied())
+            .flatten()
+            .map(usize::from);
         let radius = (6.0 * nav.view.span / f64::from(plot.width())).ceil() as usize;
         let nearest = pin.and_then(|pin| snap_edge(capture, sample, pin, radius));
         nav.mark(nearest.unwrap_or(sample));
@@ -619,6 +658,23 @@ pub fn draw(
             ruler.top()..=trace.bottom(),
             Stroke::new(1.5, PALETTE[1]),
         );
+    }
+    for mark in &nav.layout.bookmarks {
+        if (nav.view.first..=nav.view.first + nav.view.span).contains(&(mark.sample as f64)) {
+            let x = to_x(mark.sample as f64);
+            grid.vline(
+                x,
+                ruler.bottom()..=trace.bottom(),
+                Stroke::new(1.0, PALETTE[4]),
+            );
+            grid.text(
+                pos2(x + 3.0, ruler.bottom() + 16.0),
+                Align2::LEFT_TOP,
+                &mark.name,
+                FontId::proportional(11.0),
+                PALETTE[4],
+            );
+        }
     }
     if let Some(sample) = capture.trigger_sample
         && (nav.view.first..=nav.view.first + nav.view.span).contains(&(sample as f64))
@@ -692,6 +748,63 @@ pub fn draw(
         );
     }
     chosen
+}
+
+fn paint_bus(painter: &Painter, capture: &Capture, bus: &Bus, axis: TimeAxis, labels: f32, y: f32) {
+    let color = PALETTE[5];
+    let label_painter = painter.with_clip_rect(Rect::from_min_max(
+        pos2(labels, painter.clip_rect().top()),
+        pos2(axis.plot.left() - 6.0, painter.clip_rect().bottom()),
+    ));
+    label_painter.text(
+        pos2(labels + 15.0, y),
+        Align2::LEFT_CENTER,
+        &bus.name,
+        FontId::proportional(11.5),
+        color,
+    );
+    let mask = bus.mask();
+    let mut at = axis.sample(axis.plot.left());
+    let stop = axis.end();
+    let painter = painter.with_clip_rect(axis.plot);
+    let budget = (axis.plot.width() as usize / 3).clamp(8, 256);
+    for _ in 0..budget {
+        let next = capture.next_change_before(at, mask, stop).unwrap_or(stop);
+        let left = axis.x(at as f64).max(axis.plot.left());
+        let right = axis.x(next as f64).min(axis.plot.right());
+        let bounds = Rect::from_min_max(pos2(left, y - 9.0), pos2(right, y + 9.0));
+        painter.rect_stroke(bounds, 2, Stroke::new(1.0, color), StrokeKind::Inside);
+        if bounds.width() >= 24.0 {
+            let label = bus.value(capture.mask(at));
+            if bounds.width() >= 6.5 * label.len() as f32 + 4.0 {
+                painter.text(
+                    bounds.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    FontId::monospace(10.0),
+                    color,
+                );
+            }
+        }
+        at = next;
+        if at >= stop {
+            return;
+        }
+    }
+    let bounds = Rect::from_min_max(
+        pos2(axis.x(at as f64).max(axis.plot.left()), y - 9.0),
+        pos2(axis.plot.right(), y + 9.0),
+    );
+    painter.rect_filled(bounds, 2, color.gamma_multiply(0.18));
+    if bounds.width() > 130.0 {
+        painter.text(
+            bounds.center(),
+            Align2::CENTER_CENTER,
+            "Zoom in for bus values",
+            FontId::proportional(11.0),
+            color,
+        );
+    }
 }
 
 fn snap_edge(capture: &Capture, sample: usize, pin: usize, radius: usize) -> Option<usize> {
@@ -852,6 +965,7 @@ struct TraceLayout {
     row_height: f32,
     row_offset: f32,
     pixels_per_point: f32,
+    pins: [u8; 16],
 }
 
 #[derive(Default)]
@@ -882,6 +996,7 @@ impl TraceDrawing {
                 row_height,
                 row_offset,
                 pixels_per_point,
+                pins,
             } = layout;
             let mut batch = StrokeBatch::new(&mut self.traces, pixels_per_point);
             self.columns.clear();
@@ -898,7 +1013,8 @@ impl TraceDrawing {
                 (axis.x(start as f64), width)
             });
 
-            for (row, channel) in channel_indices(capture.enabled_channels).enumerate() {
+            for (row, &pin) in pins[..capture.channel_count()].iter().enumerate() {
+                let channel = usize::from(pin);
                 let y = channel_top + row as f32 * row_height - row_offset;
                 if y + row_height < channel_top || y > axis.plot.bottom() {
                     continue;
@@ -1258,6 +1374,7 @@ mod tests {
                 row_height: 40.0,
                 row_offset: 0.0,
                 pixels_per_point: 2.0,
+                pins: [0; 16],
             };
             drawing.bind(&capture);
             drawing.paint_traces(ui.painter(), &capture, layout);

@@ -81,7 +81,7 @@ fn invalid_sample_payload_reports_corruption_when_visited() {
     file.write_all(&[42]).unwrap();
     let capture = capture::open(file.path()).unwrap();
     assert_eq!(capture.read_error(), None);
-    let error = capture::vcd::write(&capture, io::sink()).unwrap_err();
+    let error = capture::vcd::write(&capture, &[], io::sink()).unwrap_err();
     assert!(error.to_string().contains("checksum"));
     let _ = capture.mask(0);
     assert!(capture.read_error().unwrap().contains("checksum"));
@@ -113,8 +113,8 @@ fn vcd_matches_memory_and_indexed_captures_across_packed_blocks() {
         memory.retain_channels(mask).unwrap();
         let mut expected = Vec::new();
         let mut actual = Vec::new();
-        capture::vcd::write(&memory, &mut expected).unwrap();
-        capture::vcd::write(&disk, &mut actual).unwrap();
+        capture::vcd::write(&memory, &[], &mut expected).unwrap();
+        capture::vcd::write(&disk, &[], &mut actual).unwrap();
         assert_eq!(actual, expected);
         let actual = String::from_utf8(actual).unwrap();
         assert!(actual.starts_with("$timescale 1 ps $end\n"));

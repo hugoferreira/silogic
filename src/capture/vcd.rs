@@ -3,7 +3,7 @@ use std::io::{self, Write};
 
 const PS_PER_SECOND: u64 = 1_000_000_000_000;
 
-pub fn write(capture: &Capture, mut output: impl Write) -> io::Result<()> {
+pub fn write(capture: &Capture, aliases: &[String], mut output: impl Write) -> io::Result<()> {
     if capture.rate == 0 || capture.len() == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -34,7 +34,11 @@ pub fn write(capture: &Capture, mut output: impl Write) -> io::Result<()> {
     )?;
     let mut seen = Vec::new();
     for pin in channel_indices(capture.enabled_channels) {
-        let mut name: String = capture.names[pin]
+        let label = aliases
+            .get(pin)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&capture.names[pin]);
+        let mut name: String = label
             .chars()
             .map(|c| {
                 if c.is_ascii_alphanumeric() || c == '_' {
@@ -102,7 +106,7 @@ mod tests {
         );
         capture.retain_channels(5).unwrap();
         let mut output = Vec::new();
-        write(&capture, &mut output).unwrap();
+        write(&capture, &["Data in".into()], &mut output).unwrap();
         assert_eq!(
             String::from_utf8(output).unwrap(),
             "$timescale 100 ns $end\n$scope module SiLogic $end\n\

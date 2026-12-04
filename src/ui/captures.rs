@@ -4,6 +4,7 @@ use crate::{
     decode,
     device::{self, CaptureMode, Device, Phase, continuous},
     library::{self, Entry},
+    session::{self, Session},
     waveform::Navigation,
 };
 use eframe::egui::{Context, Label, RichText, Ui};
@@ -50,6 +51,7 @@ pub(super) struct LoadedCapture {
     new_entry: Option<Entry>,
     status: String,
     interrupted: bool,
+    session: Option<Box<Session>>,
 }
 
 impl App {
@@ -144,6 +146,7 @@ impl App {
                             capture,
                             status,
                             interrupted,
+                            session: None,
                         }
                     },
                 )
@@ -242,6 +245,19 @@ impl App {
         let folder = self.folder.clone();
         let old_name = history_index.map(|index| self.library.history[index].name.clone());
         self.worker(ctx, move || {
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(session::EXTENSION))
+            {
+                let result = session::open(&path).map(|(capture, state)| LoadedCapture {
+                    interrupted: capture.interrupted(),
+                    capture,
+                    new_entry: None,
+                    status: "Analysis session opened".into(),
+                    session: Some(Box::new(state)),
+                });
+                return Message::Capture(result.map_err(CaptureError::Failed));
+            }
             let result = capture::open(&path).map(|mut capture| {
                 if let Some(name) = old_name {
                     Arc::make_mut(&mut capture).title = name;
@@ -250,6 +266,7 @@ impl App {
                         new_entry: None,
                         status: "Capture opened".into(),
                         interrupted: false,
+                        session: None,
                     }
                 } else {
                     archive_capture(capture, folder.as_deref(), Some(path))
@@ -276,6 +293,7 @@ impl App {
                 new_entry,
                 status,
                 interrupted,
+                session,
             }) => {
                 let added_entry = new_entry.is_some();
                 let history_index = match new_entry {
@@ -287,7 +305,7 @@ impl App {
                     None => history_index,
                 };
                 let source = history_index.map_or(CaptureSource::File, CaptureSource::History);
-                self.select_capture(ctx, capture, source, status);
+                self.select_capture(ctx, capture, source, status, session);
                 self.error = interrupted;
                 if added_entry {
                     self.persist();
@@ -307,6 +325,7 @@ impl App {
         capture: Arc<Capture>,
         source: CaptureSource,
         status: impl Into<String>,
+        session: Option<Box<Session>>,
     ) {
         self.wave_tools.reset();
         self.nav = Navigation::new(capture.len());
@@ -317,6 +336,11 @@ impl App {
             CaptureSource::File => Vec::new(),
             CaptureSource::History(index) => self.library.history[index].decoders.clone(),
         };
+        if let Some(state) = session {
+            self.nav.restore(state.view, state.layout, state.markers);
+            self.decoders = state.decoders;
+            self.panel = Panel::Inspect;
+        }
         self.search.clear();
         self.filter = None;
         self.decode_scope = decode::Scope::Full;
@@ -331,13 +355,17 @@ impl App {
                 capture::demo(),
                 CaptureSource::Example,
                 "Example capture",
+                None,
             );
         }
     }
 
     pub(super) fn choose_file(&mut self, ctx: &Context) {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Digital captures", &["silogic", "sr"])
+            .add_filter(
+                "Captures and sessions",
+                &["silogic", "sr", session::EXTENSION],
+            )
             .pick_file()
         {
             self.open_capture(ctx, path, None);
@@ -369,6 +397,7 @@ impl App {
         };
         let capture = self.capture.clone();
         self.exporting_vcd = true;
+        let aliases = self.nav.layout.aliases.clone();
         self.report("Exporting VCD waveform…", false);
         self.worker(ctx, move || {
             Message::VcdExported(library::write_atomic(&path, |file| {
@@ -376,7 +405,7 @@ impl App {
                     .background_reader()
                     .map_err(|error| error.to_string())?;
                 let mut writer = BufWriter::with_capacity(64 * 1024, file);
-                capture::vcd::write(&capture, &mut writer)
+                capture::vcd::write(&capture, &aliases, &mut writer)
                     .and_then(|()| writer.flush())
                     .map_err(|error| error.to_string())
             }))
@@ -420,6 +449,7 @@ fn archive_capture(
         new_entry,
         status,
         interrupted: false,
+        session: None,
     }
 }
 
@@ -478,6 +508,7 @@ mod tests {
                 new_entry: None,
                 status: "Capture opened".into(),
                 interrupted: false,
+                session: None,
             }),
         );
         assert!(matches!(app.capture_source, CaptureSource::History(0)));

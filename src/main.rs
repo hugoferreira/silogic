@@ -4,6 +4,7 @@ mod decode;
 mod device;
 mod library;
 mod native;
+mod session;
 mod ui;
 mod waveform;
 
@@ -25,7 +26,7 @@ fn main() -> std::process::ExitCode {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "SiLogic digital analyzer\nUsage: silogic [capture.silogic|capture.sr] [--screenshot file.png]"
+                    "SiLogic digital analyzer\nUsage: silogic [capture.silogic|capture.sr|analysis.slsession] [--screenshot file.png]"
                 );
                 return std::process::ExitCode::SUCCESS;
             }

@@ -1,3 +1,4 @@
+mod analysis;
 mod captures;
 mod device_panel;
 #[cfg(test)]
@@ -52,6 +53,7 @@ enum Message {
     Saved(Result<String, String>),
     VcdExported(Result<(), String>),
     WaveResult(wave_tools::Completed),
+    Compared(Result<Box<analysis::Comparison>, String>),
 }
 
 pub struct App {
@@ -82,6 +84,9 @@ pub struct App {
     capture_job: CaptureJob,
     exporting_vcd: bool,
     wave_tools: wave_tools::Tools,
+    layout_open: bool,
+    comparison: Option<Box<analysis::Comparison>>,
+    opening_comparison: bool,
     close_after_recording: bool,
     status: String,
     error: bool,
@@ -148,6 +153,9 @@ impl App {
             capture_job: CaptureJob::Idle,
             exporting_vcd: false,
             wave_tools: wave_tools::Tools::default(),
+            layout_open: false,
+            comparison: None,
+            opening_comparison: false,
             close_after_recording: false,
             status: "Example capture".into(),
             error: false,
@@ -278,6 +286,16 @@ impl App {
                     }
                 }
                 Message::WaveResult(completed) => self.finish_wave_tool(completed),
+                Message::Compared(result) => {
+                    self.opening_comparison = false;
+                    match result {
+                        Ok(reference) => {
+                            self.comparison = Some(reference);
+                            self.report("Reference capture opened", false);
+                        }
+                        Err(error) => self.report(error, true),
+                    }
+                }
             }
         }
     }
@@ -340,6 +358,30 @@ impl App {
                     {
                         ui.close();
                         self.export_vcd(&ctx);
+                    }
+                    ui.separator();
+                    if ui
+                        .add(
+                            Command::new("Save analysis session…")
+                                .icon(Icon::Save)
+                                .appearance(Appearance::Quiet),
+                        )
+                        .clicked()
+                    {
+                        ui.close();
+                        self.save_session(&ctx);
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.opening_comparison,
+                            Command::new("Compare with capture…")
+                                .icon(Icon::Folder)
+                                .appearance(Appearance::Quiet),
+                        )
+                        .clicked()
+                    {
+                        ui.close();
+                        self.choose_comparison(&ctx);
                     }
                 });
             if buttons::icon_button(ui, SharedIcon::Save, false, true, "Save capture").clicked() {
@@ -539,6 +581,13 @@ impl App {
     }
 
     fn inspect(&mut self, ui: &mut Ui, ctx: &Context) {
+        if ui
+            .add(Command::new("Analysis layout…").appearance(Appearance::Quiet))
+            .clicked()
+        {
+            self.layout_open = true;
+        }
+        ui.add_space(7.0);
         ui.horizontal(|ui| {
             heading(ui, "Protocol decoders");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1012,8 +1061,23 @@ impl App {
                 let inner = waveform.shrink(1.0);
                 let tools_bottom =
                     child(ui, inner, "waveform tools", |ui| self.waveform_toolbar(ui));
-                let canvas =
+                let mut canvas =
                     egui::Rect::from_min_max(egui::pos2(inner.left(), tools_bottom), inner.max);
+                if self.comparison.is_some() {
+                    let mut reference = canvas;
+                    if canvas.width() >= 850.0 {
+                        let middle = canvas.center().x;
+                        canvas.max.x = middle - gap / 2.0;
+                        reference.min.x = middle + gap / 2.0;
+                    } else {
+                        let middle = canvas.center().y;
+                        canvas.max.y = middle - gap / 2.0;
+                        reference.min.y = middle + gap / 2.0;
+                    }
+                    child(ui, reference, "reference waveform", |ui| {
+                        self.draw_comparison(ui, reference)
+                    });
+                }
                 child(ui, canvas, "wave", |ui| {
                     if let Some(index) = waveform::draw(
                         ui,
@@ -1109,6 +1173,7 @@ impl eframe::App for App {
         self.show_device_info(&ctx);
         self.edit_decoder(&ctx);
         self.show_wave_tools(&ctx);
+        self.show_analysis_layout(&ctx);
         self.screenshot(&ctx);
     }
 }

@@ -233,6 +233,7 @@ pub(super) struct Recording {
 
 struct Source {
     file: File,
+    base: u64,
     file_len: u64,
     width: SampleWidth,
     count: usize,
@@ -255,8 +256,12 @@ struct Cache {
 }
 
 impl Recording {
-    pub(super) fn open(mut file: File) -> io::Result<(Self, u64, u16)> {
-        let file_len = file.metadata()?.len();
+    pub(super) fn open(mut file: File, base: u64) -> io::Result<(Self, u64, u16)> {
+        let file_len = file
+            .metadata()?
+            .len()
+            .checked_sub(base)
+            .ok_or_else(|| invalid("Invalid recording offset"))?;
         let mut header = [0; HEADER_BYTES as usize];
         file.read_exact(&mut header)?;
         let rate = u64::from_le_bytes(header[8..16].try_into().unwrap());
@@ -277,9 +282,10 @@ impl Recording {
             return Err(invalid("Invalid indexed capture header"));
         }
 
-        let (blocks, summaries) = read_index(&file, file_len, width, count, index_offset)?;
+        let (blocks, summaries) = read_index(&file, base, file_len, width, count, index_offset)?;
         let source = Source {
             file,
+            base,
             file_len,
             width,
             count,
@@ -357,11 +363,19 @@ impl Recording {
         let expected = self.source.width.byte_len(count);
         let bytes = if entry.compressed {
             cache.encoded.resize(entry.size, 0);
-            read_at(&self.source.file, &mut cache.encoded, entry.offset)?;
+            read_at(
+                &self.source.file,
+                &mut cache.encoded,
+                self.source.base + entry.offset,
+            )?;
             cache.decoder.decompress(&cache.encoded, expected)?
         } else {
             let mut bytes = vec![0; entry.size];
-            read_at(&self.source.file, &mut bytes, entry.offset)?;
+            read_at(
+                &self.source.file,
+                &mut bytes,
+                self.source.base + entry.offset,
+            )?;
             bytes
         };
         if crc32fast::hash(&bytes) != entry.crc {
@@ -531,7 +545,11 @@ impl Recording {
         let mut offset = 0;
         while offset < self.source.file_len {
             let size = (self.source.file_len - offset).min(CHUNK_BYTES as u64) as usize;
-            read_at(&self.source.file, &mut buffer[..size], offset)?;
+            read_at(
+                &self.source.file,
+                &mut buffer[..size],
+                self.source.base + offset,
+            )?;
             destination.write_all(&buffer[..size])?;
             offset += size as u64;
         }
@@ -549,6 +567,7 @@ struct Page {
 
 fn read_index(
     file: &File,
+    base: u64,
     file_len: u64,
     width: SampleWidth,
     count: usize,
@@ -563,7 +582,7 @@ fn read_index(
         if index < HEADER_BYTES || end_offset.saturating_sub(index) <= PAGE_HEADER as u64 {
             return Err(invalid("Invalid index page offset"));
         }
-        read_at(file, &mut header, index)?;
+        read_at(file, &mut header, base + index)?;
         let previous = u64::from_le_bytes(header[..8].try_into().unwrap());
         let first_data = u64::from_le_bytes(header[8..16].try_into().unwrap());
         let first_sample = usize::try_from(u64::from_le_bytes(header[16..24].try_into().unwrap()))
@@ -605,7 +624,7 @@ fn read_index(
             return Err(invalid("Invalid compressed index size"));
         }
         encoded.resize(page.size, 0);
-        read_at(file, &mut encoded, page.index + PAGE_HEADER as u64)?;
+        read_at(file, &mut encoded, base + page.index + PAGE_HEADER as u64)?;
         entries.resize(entries_size, 0);
         let size = decoder.decompress_to_buffer(&encoded, &mut entries)?;
         if size != entries_size || crc32fast::hash(&entries) != page.crc {

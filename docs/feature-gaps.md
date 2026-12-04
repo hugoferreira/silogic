@@ -82,3 +82,9 @@ A simulated SPI stream with more than 100,000 words verifies the table limit, a 
 Trigger mode supports high and low pulse widths and an optional set of required levels on other enabled inputs. Widths are rounded inward to whole sample periods. A pulse triggers at its ending edge, where qualifying levels are checked. A maximum of zero leaves the upper bound open.
 
 USB replay covers short, overlong, unqualified, and accepted pulses split across transfers, including the ordering of pre-trigger and post-trigger data. The basic trigger path keeps its existing packed buffer. Physical analyzer validation and protocol-result triggers remain open.
+
+### 6. Saved sessions, buses, and comparison
+
+Use **Inspect → Analysis layout** to rename and reorder channels, add a bus with its bit order and display radix, or place a named bookmark. **File → Save analysis session** packs the capture, layout, decoder mappings, A/B markers, and current zoom into one `.slsession` file. Indexed traces reopen directly from the session, and VCD export uses the configured channel aliases. **File → Compare with capture** opens a second waveform with independent navigation.
+
+A simulated indexed recording was reopened after deleting its original file and exported back to the same native bytes. A macOS render confirmed restored channel ordering, aliases, bus values, bookmarks, and timing markers. Linked comparison navigation and saving both captures into one comparison session remain open.

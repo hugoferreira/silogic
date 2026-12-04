@@ -525,33 +525,35 @@ pub fn open(path: &Path) -> Result<Arc<Capture>, String> {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    let file = File::open(path).map_err(|e| e.to_string())?;
     let capture = if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("sr"))
     {
         read_sigrok(file, filename)?
     } else {
-        let mut magic = [0; 8];
-        file.read_exact(&mut magic).map_err(|e| e.to_string())?;
-        file.rewind().map_err(|e| e.to_string())?;
-        if magic == indexed::MAGIC {
-            let (recording, rate, enabled_channels) =
-                indexed::Recording::open(file).map_err(|e| e.to_string())?;
-            let names = (0..u16::BITS).map(|pin| format!("D{pin}")).collect();
-            Capture {
-                title: filename,
-                rate,
-                names,
-                enabled_channels,
-                trigger_sample: None,
-                data: Data::Disk(Arc::new(recording)),
-            }
-        } else {
-            read_native(file, filename).map_err(|e| e.to_string())?
-        }
+        open_native(file, filename, 0).map_err(|e| e.to_string())?
     };
     Ok(Arc::new(capture))
+}
+
+pub fn open_native(mut file: File, title: String, base: u64) -> std::io::Result<Capture> {
+    let mut magic = [0; 8];
+    file.read_exact(&mut magic)?;
+    file.seek(std::io::SeekFrom::Start(base))?;
+    if magic == indexed::MAGIC {
+        let (recording, rate, enabled_channels) = indexed::Recording::open(file, base)?;
+        Ok(Capture {
+            title,
+            rate,
+            names: (0..u16::BITS).map(|pin| format!("D{pin}")).collect(),
+            enabled_channels,
+            trigger_sample: None,
+            data: Data::Disk(Arc::new(recording)),
+        })
+    } else {
+        read_native(file, title)
+    }
 }
 
 fn read_native(file: File, title: String) -> std::io::Result<Capture> {
