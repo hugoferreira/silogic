@@ -51,6 +51,8 @@ This roadmap records the visual audit of the seven screenshots published in `26f
 
 **Acceptance checks.** Configure a high pulse on D7 from 500 ns to 2,000 ns with one qualifier and a 20 ms capture at 25% pre-trigger. Before arming, the user can read the complete condition and identify the 5 ms of history and 15 ms after the trigger. Try sparse selections with different highest pins and check that the available rates explain which bank each selection uses. Confirm the capture summary stays discoverable at shorter window heights.
 
+**Implemented.** The pinned summary shows the capture size, trigger condition, active qualifiers, and time before and after the trigger. The primary action distinguishes arming a trigger from starting a recording. The rear connector uses checkmarks for selected sockets, and the setup identifies the highest selected pin and the corresponding hardware bank. The 288-point summary test verifies the D7 pulse with D6 low and the 5 ms/15 ms split. The native render verified the connector and the pinned Timer summary with the analyzer connected.
+
 ## 4. Give continuous recording a dedicated status area
 
 [Continuous preview](screenshots/live-preview.webp)

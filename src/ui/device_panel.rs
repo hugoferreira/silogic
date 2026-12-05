@@ -9,7 +9,7 @@ use eframe::egui::{
 #[cfg(test)]
 use silogic_controls::theme;
 use silogic_controls::{
-    Appearance, Command, Icon, SettingsWindow, buttons, heading, rule, settings_window, surface,
+    Appearance, Command, Icon, SettingsWindow, buttons, rule, settings_window, surface,
     theme::{ACCENT, ERROR, MUTED, RAISED, SELECTED, TEXT, WARNING},
     trailing,
 };
@@ -85,7 +85,15 @@ impl App {
         let has_rate = !self.library.settings.sample_rates(speed).is_empty();
         let valid_trigger = self.library.settings.mode != CaptureMode::Trigger
             || self.library.settings.trigger_condition().is_ok();
-        let start = Command::new("Start capture")
+        let (label, hint) = match self.library.settings.mode {
+            CaptureMode::Timer => (
+                "Start capture",
+                "Record immediately for the configured duration",
+            ),
+            CaptureMode::Trigger => ("Arm trigger", "Wait for the configured trigger condition"),
+            CaptureMode::Continuous => ("Start recording", "Record to disk until stopped"),
+        };
+        let start = Command::new(label)
             .icon(Icon::Record)
             .appearance(Appearance::Primary);
         let start = if self.device_diagnostics.reading() {
@@ -97,7 +105,7 @@ impl App {
         } else if !valid_trigger {
             start.tooltip("Check the trigger settings")
         } else {
-            start
+            start.tooltip(hint)
         };
         (start, has_rate && valid_trigger && !self.device_busy())
     }
@@ -203,8 +211,6 @@ impl App {
 
         let before = self.library.settings.clone();
         let link = self.device_link();
-        heading(ui, "Next capture");
-        ui.add_space(8.0);
         ui.add_enabled_ui(!self.capture_job.busy(), |ui| {
             acquisition::setup(ui, &mut self.library.settings, link);
         });

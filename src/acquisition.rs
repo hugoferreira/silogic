@@ -8,7 +8,7 @@ use crate::{
 use eframe::egui::{self, DragValue, Margin, RichText, Ui};
 use silogic_controls::{
     Command, Property, heading, metric, rule, segments,
-    theme::{ACCENT, ERROR, MUTED, RAISED},
+    theme::{ERROR, MUTED, RAISED, TEXT},
     trailing,
 };
 
@@ -44,19 +44,12 @@ pub fn setup(ui: &mut Ui, settings: &mut Settings, link: LinkSpeed) {
                 .color(ERROR),
         );
     } else if let Some(max) = rates.last() {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!("{count} selected"))
-                    .size(12.0)
-                    .color(ACCENT),
-            );
-            trailing(ui, |ui| {
-                metric(
-                    ui,
-                    format!("{}-input bank · up to {max} MS/s", settings.channel_mode()),
-                );
-            });
-        });
+        let bank = settings.channel_mode();
+        let highest = u16::BITS - settings.enabled_channels.leading_zeros() - 1;
+        ui.label(RichText::new(format!("{count} selected · highest pin D{highest}")).color(TEXT));
+        metric(ui, format!("Bank D0–D{} · up to {max} MS/s", bank - 1)).on_hover_text(
+            "The highest selected input chooses the smallest hardware bank that contains it. Only selected inputs appear in the capture.",
+        );
     } else {
         ui.label(
             RichText::new("Connect to a faster USB port to record.")
@@ -124,7 +117,6 @@ pub fn setup(ui: &mut Ui, settings: &mut Settings, link: LinkSpeed) {
     );
     ui.add_space(7.0);
     if settings.mode == CaptureMode::Continuous {
-        ui.label(RichText::new("Records to disk until you stop.").color(MUTED));
         settings.apply_channel_limits(link);
         return;
     }
@@ -138,20 +130,108 @@ pub fn setup(ui: &mut Ui, settings: &mut Settings, link: LinkSpeed) {
     Property::settings("Capture duration")
         .hover(&duration_hint)
         .count(ui, &mut settings.milliseconds, 1..=max_duration, " ms");
-    ui.add_space(6.0);
-    if !rates.is_empty() {
-        egui::Frame::new()
-            .inner_margin(Margin::symmetric(8, 8))
-            .fill(RAISED)
-            .corner_radius(6)
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                let samples = format!(
-                    "{} samples",
-                    waveform::grouped(settings.sample_count() as usize)
-                );
-                Property::inspector("Capture size").value(ui, &samples, MUTED);
-            });
+}
+
+pub(crate) fn capture_summary(ui: &mut Ui, settings: &Settings, link: LinkSpeed) {
+    egui::Frame::new()
+        .inner_margin(Margin::same(8))
+        .fill(RAISED)
+        .corner_radius(6)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            heading(ui, "Next capture");
+            if settings.sample_rates(link).is_empty() {
+                ui.label("Select inputs and check the USB connection.");
+                return;
+            }
+            if settings.mode == CaptureMode::Continuous {
+                ui.label("Continuous · record to disk until stopped");
+                return;
+            }
+            ui.label(format!(
+                "{} ms · {} samples",
+                settings.milliseconds,
+                waveform::grouped(settings.sample_count())
+            ));
+            if settings.mode == CaptureMode::Timer {
+                ui.label(RichText::new("Timer starts immediately").color(MUTED));
+                return;
+            }
+            if let Err(error) = settings.trigger_condition() {
+                ui.label(RichText::new(error).color(ERROR));
+                return;
+            }
+            ui.label(RichText::new(trigger_summary(settings)).color(TEXT));
+            if settings.qualifier_mask != 0 {
+                let levels = channel_indices(settings.qualifier_mask)
+                    .map(|pin| {
+                        let level = if settings.qualifier_value & (1 << pin) != 0 {
+                            "high"
+                        } else {
+                            "low"
+                        };
+                        format!("D{pin} {level}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let when = if settings.trigger.is_pulse() && settings.qualifier_during_pulse {
+                    "Throughout pulse"
+                } else {
+                    "At trigger"
+                };
+                ui.label(format!("{when} · {levels}"));
+            }
+            let total = settings.sample_count();
+            let before = total * u64::from(settings.pretrigger_percent) / 100;
+            let time =
+                |samples| waveform::duration(samples as f64 / (settings.rate_mhz as f64 * 1e6));
+            ui.label(
+                RichText::new(format!(
+                    "{} before · {} after",
+                    time(before),
+                    time(total - before)
+                ))
+                .color(MUTED),
+            );
+        });
+}
+
+fn trigger_summary(settings: &Settings) -> String {
+    let pin = settings.trigger_pin;
+    match settings.trigger {
+        Trigger::HighPulse | Trigger::LowPulse => {
+            let level = if settings.trigger == Trigger::HighPulse {
+                "high"
+            } else {
+                "low"
+            };
+            let min = waveform::grouped(settings.pulse.min_ns);
+            let max = waveform::grouped(settings.pulse.max_ns);
+            let width = if settings.pulse.max_ns == 0 {
+                format!("at least {min} ns")
+            } else {
+                format!("{min}–{max} ns")
+            };
+            format!("D{pin} {level} pulse · {width}")
+        }
+        Trigger::SpiWord => {
+            let spi = settings.spi_trigger;
+            let order = if spi.lsb_first {
+                "LSB first"
+            } else {
+                "MSB first"
+            };
+            let mut text = format!(
+                "SPI {:#X} · {} bits, mode {}, {order} · CLK D{pin}, data D{}",
+                spi.expected, spi.bits, spi.mode, spi.data_pin
+            );
+            if let Some(select) = spi.select_pin {
+                let level = if spi.select_high { "high" } else { "low" };
+                text.push_str(&format!(" · CS D{select} {level}"));
+            }
+            text
+        }
+        condition => format!("D{pin} · {}", condition.name().to_ascii_lowercase()),
     }
 }
 
@@ -187,9 +267,6 @@ fn trigger_setup(ui: &mut Ui, settings: &mut Settings) {
     }
     if settings.trigger == Trigger::SpiWord {
         spi_trigger_setup(ui, settings);
-    }
-    if let Err(error) = settings.trigger_condition() {
-        ui.label(RichText::new(error).size(12.0).color(ERROR));
     }
     let inputs = settings.enabled_channels & !(1 << settings.trigger_pin.min(15));
     if inputs != 0 {
@@ -304,6 +381,49 @@ pub(crate) fn input_pattern(
 mod tests {
     use super::*;
     use egui::vec2;
+
+    #[test]
+    fn pulse_summary_shows_the_active_qualifier_and_both_capture_intervals() {
+        let context = egui::Context::default();
+        let settings = Settings {
+            enabled_channels: 0xff,
+            mode: CaptureMode::Trigger,
+            trigger: Trigger::HighPulse,
+            trigger_pin: 7,
+            pulse: device::PulseSettings {
+                min_ns: 500,
+                max_ns: 2000,
+            },
+            qualifier_mask: 1 << 6,
+            pretrigger_percent: 25,
+            ..Settings::default()
+        };
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(288.0, 300.0),
+                )),
+                ..Default::default()
+            },
+            |ui| capture_summary(ui, &settings, LinkSpeed::Usb3),
+        );
+        output.textures_delta.clear();
+        for label in [
+            "20 ms · 2,000,000 samples",
+            "D7 high pulse · 500–2,000 ns",
+            "At trigger · D6 low",
+            "5.000 ms before · 15.000 ms after",
+        ] {
+            assert!(
+                output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label
+                    && shape.clip_rect.contains(text.pos + text.galley.size()))
+                }),
+                "missing visible summary line {label}"
+            );
+        }
+    }
 
     #[test]
     fn capture_modes_fit_the_narrow_sidebar() {

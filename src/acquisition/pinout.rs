@@ -55,8 +55,8 @@ pub(super) fn show(ui: &mut Ui, enabled_channels: &mut u16) {
     let (bounds, _) = ui.allocate_exact_size(vec2(ui.available_width(), 82.0), Sense::hover());
     let body = Rect::from_min_max(bounds.min + vec2(1.0, 20.0), bounds.max - vec2(1.0, 1.0));
     let header = Rect::from_min_max(
-        body.min + vec2(16.0, 1.0),
-        pos2(body.right() - 16.0, bounds.top() + 63.0),
+        body.min + vec2(13.0, 1.0),
+        pos2(body.right() - 13.0, bounds.top() + 63.0),
     );
     let painter = ui.painter();
     let outline = Stroke::new(1.0, LINE);
@@ -108,7 +108,7 @@ pub(super) fn show(ui: &mut Ui, enabled_channels: &mut u16) {
         }
     }
     ui.label(
-        RichText::new("Rear view · Click a number to toggle its input")
+        RichText::new("Rear view · Click a socket or number to toggle")
             .size(11.5)
             .color(MUTED),
     );
@@ -190,17 +190,18 @@ fn contact(
         }
     };
 
-    let side = (hit.width() - 4.0).clamp(1.0, 13.0);
+    let is_input = matches!(pin, Input(_));
+    let side = (hit.width() - 4.0).clamp(1.0, if is_input { 16.0 } else { 10.0 });
     let square = Rect::from_center_size(socket, vec2(side, side));
     let border = if highlighted {
         TEXT
-    } else if filled {
+    } else if filled || !is_input {
         tint
     } else {
         MUTED
     };
     let fill = if filled {
-        tint.gamma_multiply(0.32)
+        tint.gamma_multiply(if is_input { 0.46 } else { 0.13 })
     } else {
         Color32::TRANSPARENT
     };
@@ -211,6 +212,14 @@ fn contact(
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
+    if is_input && filled {
+        let corner = socket + vec2(-1.0, 2.5);
+        let tick = Stroke::new(1.25, TEXT);
+        ui.painter()
+            .line_segment([socket + vec2(-3.5, 0.0), corner], tick);
+        ui.painter()
+            .line_segment([corner, socket + vec2(4.0, -3.0)], tick);
+    }
     ui.painter().text(
         label_pos,
         Align2::CENTER_CENTER,

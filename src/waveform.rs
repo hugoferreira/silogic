@@ -1501,7 +1501,7 @@ pub fn rate(hz: u64) -> String {
         format!("{hz} Hz")
     }
 }
-pub fn grouped(value: usize) -> String {
+pub fn grouped(value: impl std::fmt::Display) -> String {
     let text = value.to_string();
     let mut out = String::new();
     for (i, digit) in text.chars().enumerate() {

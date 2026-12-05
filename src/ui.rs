@@ -694,6 +694,10 @@ impl App {
             });
             ui.add_space(9.0);
             rule(ui);
+            if self.panel == Panel::Device {
+                ui.add_space(8.0);
+                crate::acquisition::capture_summary(ui, &self.library.settings, self.device_link());
+            }
             ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
