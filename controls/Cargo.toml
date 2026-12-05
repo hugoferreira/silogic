@@ -2,6 +2,8 @@
 name = "silogic-controls"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 logicraft-ui = { git = "https://github.com/hugoferreira/logicraft.git", rev = "5565731ed487cb14b0e9a3c71b7e354b4bbdea03", features = ["neutral-palette"] }
