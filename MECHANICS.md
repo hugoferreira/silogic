@@ -68,7 +68,14 @@ The supplied `LA_15K_U3_V3-202610230557.bin` is 471,156 bytes and has SHA-256 `7
 | Clock and capture control | A new AUX selector 2 request verifies that the rate took effect. The clock search uses slots 0 and 1, with a divider of at most 255. Start and stop are checked at `0x0004` and retried when the value does not take. | SLogicWeb protocol and hardware notes §§8.9, 8.11, 8.13. The eight-bit divider and control readback were measured on another U3 unit. |
 | Capture status at `0x0008` | Only writes bit 1 to clear a prior FIFO overflow. The crate rejects a finished capture if overflow or internal error is reported. A clear ready bit is accepted, and a stalled optional status read leaves capture available. | SLogicWeb hardware notes §8.4 and register status decoder. |
 | Optional hardware sample limit | AUX selector `0x04` is described as a hardware stop limit. Available measurements of the unit and offset cover the 32U3. SiLogic continues counting samples in the host on the 16U3. | SLogicWeb hardware notes §8.9. |
-| Later diagnostics | Current notes report readback at `0x0018`, `0x001c` and `0x0020`, die temperature at `0x0048`, and debug state at `0x004c` on a later build. A debug write at `0x001c` has interrupted a running stream during testing. SiLogic sends only the acquisition commands it needs. | SLogicWeb SLogic16U3 protocol notes and 2026-11-13 measurement on build `202610300413`. |
+| Later diagnostics | **Device → Info** reads die temperature at `0x0048` and debug state at `0x004c` while the analyzer is idle. On firmware that reports diagnostics, the panel also shows readback at `0x0018`, `0x001c` and `0x0020`. The diagnostics path uses read-only USB transfers. | SLogicWeb SLogic16U3 protocol notes and 2026-11-13 measurement on build `202610300413`. |
+
+SiLogic checks the temperature validity bit and samples the conversion counter
+twice, 60 ms apart, before displaying the signed quarter-degree reading. A
+valid sample with a stationary counter appears as **No new reading**.
+On the connected unit with USB device revision `0.02`, all five diagnostic
+registers read zero across the probe, while the AUX register returned
+`0x00010205`. The Info panel shows **Unavailable** for its temperature.
 
 - [SLogic16U3 product documentation](https://wiki.sipeed.com/hardware/en/logic_analyzer/slogic16u3/Introduction.html)
 - [Sipeed USB register protocol and sample packing](https://github.com/sipeed/SLogic/blob/main/build/docs/slogic-protocol.md)

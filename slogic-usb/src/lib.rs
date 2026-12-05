@@ -4,9 +4,11 @@
 //! sample reconstruction. A caller supplies a cancellation flag and can observe
 //! capture phases without managing USB buffers or touching the filesystem.
 
+mod diagnostics;
 mod protocol;
 mod samples;
 mod stream;
+pub use diagnostics::{DieTemperature, FirmwareDiagnostics, FirmwareState};
 pub use samples::{SampleSlice, SampleWidth, Samples};
 pub mod spi;
 
@@ -147,6 +149,32 @@ impl Device {
                 Some(Speed::SuperPlus) => Some("10 Gb/s"),
                 _ => None,
             },
+        }
+    }
+
+    /// Read one diagnostic snapshot while the analyzer is idle.
+    pub fn firmware_diagnostics(&self) -> Result<FirmwareDiagnostics, Error> {
+        let device = self
+            .info
+            .open()
+            .wait()
+            .map_err(|error| Error::usb("Open analyzer", error))?;
+
+        #[cfg(target_os = "windows")]
+        {
+            let interface = device
+                .claim_interface(INTERFACE)
+                .wait()
+                .map_err(|error| Error::usb("Claim analyzer USB interface", error))?;
+            diagnostics::read(|address| interface.read(address))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            diagnostics::read(|address| {
+                protocol::read_register(address, |request, timeout| {
+                    device.control_in(request, timeout).wait()
+                })
+            })
         }
     }
 

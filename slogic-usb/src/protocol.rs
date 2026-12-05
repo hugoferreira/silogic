@@ -29,28 +29,9 @@ pub trait RegisterIo {
 
 impl RegisterIo for Interface {
     fn read(&self, address: u16) -> Result<u32, Error> {
-        let bytes = self
-            .control_in(
-                ControlIn {
-                    control_type: ControlType::Vendor,
-                    recipient: Recipient::Device,
-                    request: 0,
-                    value: address,
-                    index: 0,
-                    length: 4,
-                },
-                CONTROL_TIMEOUT,
-            )
-            .wait()
-            .map_err(|error| Error::RegisterTransfer {
-                address,
-                writing: false,
-                error,
-            })?;
-        let word = bytes
-            .try_into()
-            .map_err(|_| Error::Protocol("The analyzer returned a short register read."))?;
-        Ok(u32::from_le_bytes(word))
+        read_register(address, |request, timeout| {
+            self.control_in(request, timeout).wait()
+        })
     }
 
     fn write(&self, address: u16, value: u32) -> Result<(), Error> {
@@ -74,10 +55,33 @@ impl RegisterIo for Interface {
     }
 }
 
+pub(super) fn read_register(
+    address: u16,
+    control_in: impl FnOnce(ControlIn, Duration) -> Result<Vec<u8>, TransferError>,
+) -> Result<u32, Error> {
+    let request = ControlIn {
+        control_type: ControlType::Vendor,
+        recipient: Recipient::Device,
+        request: 0,
+        value: address,
+        index: 0,
+        length: 4,
+    };
+    let bytes = control_in(request, CONTROL_TIMEOUT).map_err(|error| Error::RegisterTransfer {
+        address,
+        writing: false,
+        error,
+    })?;
+    let word = bytes
+        .try_into()
+        .map_err(|_| Error::Protocol("The analyzer returned a short register read."))?;
+    Ok(u32::from_le_bytes(word))
+}
+
 // Some revisions do not answer every readback. A USB STALL on an optional read
 // means that register cannot be checked. Disconnections and other failures propagate.
-fn read_optional(io: &impl RegisterIo, address: u16) -> Result<Option<u32>, Error> {
-    match io.read(address) {
+pub(super) fn optional_register(result: Result<u32, Error>) -> Result<Option<u32>, Error> {
+    match result {
         Ok(value) => Ok(Some(value)),
         Err(Error::RegisterTransfer {
             error: TransferError::Stall,
@@ -85,6 +89,10 @@ fn read_optional(io: &impl RegisterIo, address: u16) -> Result<Option<u32>, Erro
         }) => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+fn read_optional(io: &impl RegisterIo, address: u16) -> Result<Option<u32>, Error> {
+    optional_register(io.read(address))
 }
 
 pub fn set_control(io: &impl RegisterIo, value: u32) -> Result<(), Error> {

@@ -56,8 +56,12 @@ pub(super) struct LoadedCapture {
 }
 
 impl App {
+    pub(super) fn device_busy(&self) -> bool {
+        self.capture_job.busy() || self.scan_running || self.device_diagnostics.reading()
+    }
+
     pub(super) fn scan(&mut self, ctx: &Context) {
-        if self.scan_running || self.capture_job.busy() {
+        if self.device_busy() {
             return;
         }
         self.device_info_open = false;
@@ -98,7 +102,7 @@ impl App {
             }
             return;
         }
-        if self.capture_job.busy() || self.scan_running {
+        if self.device_busy() {
             return;
         }
         let Some(device) = self.selected_device().cloned() else {

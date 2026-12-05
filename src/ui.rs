@@ -48,6 +48,7 @@ enum Panel {
 enum Message {
     Capture(Result<LoadedCapture, CaptureError>),
     Devices(Result<Vec<Device>, String>),
+    DeviceDiagnostics(Result<slogic_usb::FirmwareDiagnostics, String>),
     CapturePhase(Phase),
     Decode(u64, Result<(Vec<Event>, bool), String>),
     Saved(Result<String, String>),
@@ -81,6 +82,7 @@ pub struct App {
     devices: Vec<Device>,
     device_index: usize,
     device_info_open: bool,
+    device_diagnostics: device_panel::DiagnosticsStatus,
     scan_running: bool,
     capture_job: CaptureJob,
     exporting_vcd: Option<Arc<capture::vcd::ExportProgress>>,
@@ -154,6 +156,7 @@ impl App {
             devices: Vec::new(),
             device_index: 0,
             device_info_open: false,
+            device_diagnostics: device_panel::DiagnosticsStatus::default(),
             scan_running: false,
             capture_job: CaptureJob::Idle,
             exporting_vcd: None,
@@ -281,6 +284,9 @@ impl App {
                 }
                 Message::Decode(..) => {}
                 Message::Devices(result) => self.finish_scan(result),
+                Message::DeviceDiagnostics(result) => {
+                    self.device_diagnostics = device_panel::DiagnosticsStatus::Ready(result);
+                }
                 Message::CapturePhase(phase) => self.update_capture_phase(phase),
                 Message::Capture(result) => self.finish_capture(ctx, result),
                 Message::Saved(result) => match result {
