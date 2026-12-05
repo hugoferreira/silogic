@@ -421,7 +421,7 @@ mod tests {
     #[test]
     #[ignore = "requires a connected SLogic16U3 and available USB interface"]
     fn live_preview_records_on_connected_analyzer() {
-        let devices = super::super::scan().unwrap();
+        let devices = slogic_usb::scan().unwrap();
         let device = devices.first().expect("Connect an SLogic16U3");
         verify_on_analyzer(device, 0x000f, 5);
         verify_on_analyzer(device, 0xffff, 100);

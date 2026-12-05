@@ -49,8 +49,8 @@ enum Panel {
 }
 enum Message {
     Capture(Result<LoadedCapture, CaptureError>),
-    Devices(Result<Vec<Device>, String>),
-    DeviceDiagnostics(Result<slogic_usb::FirmwareDiagnostics, String>),
+    Devices(slogic_usb::DiscoveryUpdate),
+    DeviceDiagnostics(Arc<()>, Result<slogic_usb::FirmwareDiagnostics, String>),
     CapturePhase(Phase),
     Decode(u64, Result<(Vec<Event>, bool), String>),
     Saved(Result<String, String>),
@@ -88,6 +88,8 @@ pub struct App {
     device_info_open: bool,
     device_diagnostics: device_panel::DiagnosticsStatus,
     scan_running: bool,
+    usb_watch: Option<slogic_usb::DiscoveryWatch>,
+    usb_watch_error: Option<String>,
     capture_job: CaptureJob,
     exporting_vcd: Option<Arc<capture::vcd::ExportProgress>>,
     packet_export: Option<Arc<AtomicBool>>,
@@ -117,6 +119,7 @@ impl App {
     ) -> Self {
         let mut app = Self::new(&context.egui_ctx, screenshot, input);
         app.window_buttons = window::native_button_width(context);
+        app.start_usb_discovery(&context.egui_ctx);
         app
     }
 
@@ -164,6 +167,8 @@ impl App {
             device_info_open: false,
             device_diagnostics: device_panel::DiagnosticsStatus::default(),
             scan_running: false,
+            usb_watch: None,
+            usb_watch_error: None,
             capture_job: CaptureJob::Idle,
             exporting_vcd: None,
             packet_export: None,
@@ -186,7 +191,6 @@ impl App {
         };
         app.index_events();
         app.filter_events();
-        app.scan(ctx);
         if let Some(path) = input {
             app.open_capture(ctx, path, None);
         }
@@ -281,9 +285,9 @@ impl App {
                     }
                 }
                 Message::Decode(..) => {}
-                Message::Devices(result) => self.finish_scan(result),
-                Message::DeviceDiagnostics(result) => {
-                    self.device_diagnostics = device_panel::DiagnosticsStatus::finished(result);
+                Message::Devices(update) => self.update_usb_devices(update),
+                Message::DeviceDiagnostics(request, result) => {
+                    self.device_diagnostics.finish_read(&request, result);
                 }
                 Message::CapturePhase(phase) => self.update_capture_phase(phase),
                 Message::Capture(result) => self.finish_capture(ctx, result),
@@ -873,41 +877,13 @@ impl App {
                     self.nav.a = Some(sample);
                 }
             });
+            ui.add_space(4.0);
         }
-        if let Some(a) = self.nav.a {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("A").strong().color(ACCENT));
-                ui.label(
-                    RichText::new(waveform::duration(self.nav.time_at(&self.capture, a)))
-                        .monospace(),
-                );
-            });
-            if let Some(b) = self.nav.b {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("B").strong().color(ACCENT));
-                    ui.label(
-                        RichText::new(waveform::duration(self.nav.time_at(&self.capture, b)))
-                            .monospace(),
-                    );
-                });
-                ui.label(
-                    RichText::new(format!(
-                        "Δ  {}",
-                        waveform::duration(a.abs_diff(b) as f64 / self.capture.rate as f64)
-                    ))
-                    .strong(),
-                );
-            }
-            if ui
-                .add(Command::new("Clear markers").appearance(Appearance::Quiet))
-                .clicked()
-            {
-                self.nav.a = None;
-                self.nav.b = None;
-            }
+        if self.nav.a.is_some() || self.nav.b.is_some() {
+            self.timing_marker_card(ui);
         } else {
             ui.label(
-                RichText::new("Choose Measure, then click two points on the waveform.")
+                RichText::new("Use Measure to place A and B on the waveform.")
                     .size(12.0)
                     .color(MUTED),
             );

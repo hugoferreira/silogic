@@ -3,11 +3,14 @@ use crate::{
     decode::{self, Protocol, Scope},
     library, waveform,
 };
-use eframe::egui::{self, Context, FontId, Frame, Margin, RichText, TextEdit, Ui, vec2};
+use eframe::egui::{
+    self, Align, Atom, Context, FontId, Frame, Margin, RichText, TextEdit, Ui, vec2,
+};
 use egui_extras::{Column, TableBuilder};
 use silogic_controls::{
-    Command, Icon, heading, segments, surface,
-    theme::{ERROR, LINE, MUTED, PANE_GAP, RAISED, SURFACE, TEXT},
+    Appearance, Command, Icon, Toolbar, heading, segments, surface,
+    theme::{ACCENT, ERROR, LINE, MUTED, PANE_GAP, RAISED, SURFACE, TEXT, WARNING},
+    trailing,
 };
 use std::{
     io::BufWriter,
@@ -121,10 +124,29 @@ impl App {
     }
 
     fn packet_scope(&mut self, ui: &mut Ui, ctx: &Context) {
-        Command::new("Scope")
+        let label = match self.decode_scope {
+            Scope::Full => "Capture start",
+            Scope::Time(_) => "Viewport",
+            Scope::Markers(_) => "A–B range",
+            Scope::Search { .. } => "Full search",
+        };
+        let scope = self.packet_scope_label();
+        Command::new(label)
+            .appearance(Appearance::Quiet)
             .trailing_icon(Icon::ChevronDown)
-            .tooltip("Choose the time range or search the full capture")
+            .min_width(108.0)
+            .tooltip(&scope)
             .menu(ui, |ui| {
+                ui.set_max_width(260.0);
+                ui.label(RichText::new(&scope).size(11.5).color(MUTED));
+                if matches!(self.decode_scope, Scope::Time(_) | Scope::Markers(_)) {
+                    ui.label(
+                        RichText::new("Decode again to update this range.")
+                            .size(11.5)
+                            .color(MUTED),
+                    );
+                }
+                ui.separator();
                 let selected = self.nav.marker_range();
                 let visible = self.nav.view.first.floor() as usize
                     ..((self.nav.view.first + self.nav.view.span).ceil() as usize)
@@ -168,8 +190,15 @@ impl App {
             });
     }
 
-    fn packet_exports(&mut self, ui: &mut Ui, ctx: &Context) {
-        Command::new("Export CSV").icon(Icon::Download).trailing_icon(Icon::ChevronDown).menu(ui, |ui| {
+    fn packet_exports(&mut self, ui: &mut Ui, ctx: &Context, wide: bool) {
+        let export = if wide {
+            Command::new("Export CSV")
+                .icon(Icon::Download)
+                .appearance(Appearance::Quiet)
+        } else {
+            Command::icon_only("Export CSV", Icon::Download)
+        };
+        export.trailing_icon(Icon::ChevronDown).menu(ui, |ui| {
             if let Some(cancel) = &self.packet_export {
                 if ui
                     .add_enabled(!cancel.load(Relaxed), Command::new("Cancel packet export"))
@@ -203,63 +232,110 @@ impl App {
         });
     }
 
+    fn packet_filter(&mut self, ui: &mut Ui, ctx: &Context) {
+        let clear_slot = egui::Id::new("packet filter clear slot");
+        let edit = TextEdit::singleline(&mut self.search)
+            .hint_text("Filter packets")
+            .font(FontId::proportional(12.0))
+            .vertical_align(Align::Center)
+            .margin(Margin::symmetric(7, 3))
+            .min_size(vec2(0.0, 26.0))
+            .desired_width(ui.available_width().min(188.0))
+            .suffix(Atom::custom(clear_slot, vec2(17.0, 18.0)))
+            .show(ui)
+            .response;
+        let mut changed = edit.response.changed();
+        if !self.search.is_empty()
+            && let Some(rect) = edit.rect(clear_slot)
+        {
+            let clear = ui
+                .interact(rect, edit.response.id.with("clear"), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Clear packet filter");
+            clear.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Clear packet filter")
+            });
+            if clear.has_focus() {
+                ui.painter().rect_stroke(
+                    rect,
+                    4,
+                    egui::Stroke::new(1.0, ACCENT),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            Icon::Close.paint(
+                ui.painter(),
+                rect.shrink(2.0),
+                if clear.hovered() { TEXT } else { MUTED },
+            );
+            if clear.clicked() {
+                self.search.clear();
+                edit.response.request_focus();
+                changed = true;
+            }
+        }
+        if changed {
+            self.filter_events();
+        }
+        if edit
+            .response
+            .on_hover_text(
+                "Match value, details, or protocol. Press Enter to search the full capture.",
+            )
+            .lost_focus()
+            && ui.input(|input| input.key_pressed(egui::Key::Enter))
+            && !self.decoders.is_empty()
+        {
+            let text = self.search.trim().to_lowercase();
+            self.decode_scope = if text.is_empty() && self.filter.is_none() {
+                Scope::Full
+            } else {
+                Scope::Search {
+                    protocol: self.filter,
+                    text,
+                }
+            };
+            self.decode(ctx);
+        }
+    }
+
     pub(super) fn packets(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         surface(SURFACE, Margin::same(0)).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            Frame::new()
-                .inner_margin(Margin::symmetric(12, 5))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        heading(ui, "Packets");
-                        ui.label(RichText::new(format!(
-                            "{} of {} decoded{}",
-                            waveform::grouped(self.filtered.len()),
-                            waveform::grouped(self.events.len()),
-                            if self.truncated { " · display limit" } else { "" },
-                        )).color(MUTED));
-                        ui.allocate_ui(vec2(172.0, 26.0), |ui| {
-                            if segments(ui, &mut self.filter, &[
-                                (None, "All", "Show every protocol"),
-                                (Some(Protocol::Uart), "UART", "Show UART packets"),
-                                (Some(Protocol::I2c), "I²C", "Show I²C packets"),
-                                (Some(Protocol::Spi), "SPI", "Show SPI packets"),
-                            ]) {
-                                self.filter_events();
-                            }
-                        });
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Filter");
-                        let response = ui.add(TextEdit::singleline(&mut self.search)
-                            .hint_text("Value or details").desired_width(105.0))
-                            .on_hover_text("Match value, details, or protocol. Press Enter to search the full capture.");
-                        if response.changed() {
-                            self.filter_events();
-                        }
-                        if ui.add_enabled(!self.search.is_empty(), Command::icon_only("Clear packet filter", Icon::Close)).clicked() {
-                            self.search.clear();
-                            self.filter_events();
-                        }
-                        if response.lost_focus()
-                            && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                            && !self.decoders.is_empty()
-                        {
-                            let text = self.search.trim().to_lowercase();
-                            self.decode_scope = if text.is_empty() && self.filter.is_none() {
-                                Scope::Full
-                            } else {
-                                Scope::Search { protocol: self.filter, text }
-                            };
-                            self.decode(&ctx);
-                        }
-                        self.packet_scope(ui, &ctx);
-                        self.packet_exports(ui, &ctx);
-                    });
-                    ui.label(RichText::new(self.packet_scope_label()).size(11.5).color(MUTED))
-                        .on_hover_text("Viewport and A–B results stay fixed when you pan or move markers. Decode again to update the range.");
+            Toolbar::Panel.show(ui, |ui| {
+                let wide = ui.available_width() >= 640.0;
+                heading(ui, "Packets");
+                let shown = waveform::grouped(self.filtered.len());
+                let decoded = waveform::grouped(self.events.len());
+                let (count, tint, limit) = if self.truncated {
+                    (format!("{shown}+"), WARNING, " · display limit reached")
+                } else {
+                    (shown.clone(), MUTED, "")
+                };
+                ui.label(RichText::new(count).size(11.5).monospace().color(tint))
+                    .on_hover_text(format!("{shown} of {decoded} decoded{limit}"));
+                ui.add_space(6.0);
+                ui.allocate_ui(vec2(if wide { 172.0 } else { 144.0 }, 26.0), |ui| {
+                    if segments(
+                        ui,
+                        &mut self.filter,
+                        &[
+                            (None, "All", "Show every protocol"),
+                            (Some(Protocol::Uart), "UART", "Show UART packets"),
+                            (Some(Protocol::I2c), "I²C", "Show I²C packets"),
+                            (Some(Protocol::Spi), "SPI", "Show SPI packets"),
+                        ],
+                    ) {
+                        self.filter_events();
+                    }
                 });
+                trailing(ui, |ui| {
+                    self.packet_exports(ui, &ctx, wide);
+                    self.packet_scope(ui, &ctx);
+                    self.packet_filter(ui, &ctx);
+                });
+            });
             self.packet_table(ui);
         });
     }
@@ -505,26 +581,94 @@ mod tests {
         let scope = app.packet_scope_label();
         app.nav.view.first = 15_000.0;
         assert_eq!(app.packet_scope_label(), scope);
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    vec2(540.0, 172.0),
-                )),
-                ..Default::default()
-            },
-            |ui| app.packets(ui),
-        );
-        output.textures_delta.clear();
-        for label in ["Scope", "Export CSV", "Chip select at", "0x9F", "0x00"] {
-            assert!(
-                output.shapes.iter().any(|shape| {
-                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label
-                    && shape.clip_rect.contains(text.pos + text.galley.size()))
-                }),
-                "missing visible packet label {label}"
+        for width in [540.0, 900.0] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(width, 172.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.packets(ui),
+            );
+            output.textures_delta.clear();
+            let text_position = |label| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text)
+                            if text.galley.text() == label
+                                && shape.clip_rect.contains(text.pos + text.galley.size()) =>
+                        {
+                            Some(text.pos)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| {
+                        panic!("missing visible packet label {label} at width {width}")
+                    })
+            };
+            for label in [
+                "Viewport",
+                "Filter packets",
+                "Chip select at",
+                "0x9F",
+                "0x00",
+            ] {
+                text_position(label);
+            }
+            if width == 900.0 {
+                text_position("Export CSV");
+            }
+            assert!(text_position("Time").y - text_position("Packets").y < 42.0);
+        }
+    }
+
+    #[test]
+    fn the_inline_filter_clear_button_restores_all_packets() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, Some("unused.png".into()), None);
+        app.search = "0x9F".into();
+        app.filter_events();
+        assert!(app.filtered.len() < app.events.len());
+
+        let draw = |app: &mut App, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(540.0, 192.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.packets(ui),
+            );
+            output.textures_delta.clear();
+        };
+        draw(&mut app, vec![]);
+        let pos = ctx
+            .interactive_rects_last_pass()
+            .into_iter()
+            .find(|rect| rect.size() == vec2(17.0, 18.0))
+            .expect("filter clear button")
+            .center();
+        draw(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            draw(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
             );
         }
+        assert!(app.search.is_empty());
+        assert_eq!(app.filtered.len(), app.events.len());
     }
 
     #[test]

@@ -5,10 +5,10 @@ use crate::{
     device::{self, CaptureMode, LinkSpeed, Settings, Trigger},
     waveform,
 };
-use eframe::egui::{self, DragValue, Margin, RichText, Ui};
+use eframe::egui::{self, Atoms, Button, DragValue, Grid, Margin, RichText, Stroke, Ui, vec2};
 use silogic_controls::{
     Command, Property, heading, metric, rule, segments,
-    theme::{ERROR, MUTED, RAISED, TEXT},
+    theme::{ACCENT, ERROR, MUTED, RAISED, TEXT},
     trailing,
 };
 
@@ -282,7 +282,6 @@ fn trigger_setup(ui: &mut Ui, settings: &mut Settings) {
                 inputs,
                 &mut settings.qualifier_mask,
                 &mut settings.qualifier_value,
-                true,
             );
             if settings.trigger.is_pulse() {
                 Property::settings("Hold through pulse")
@@ -340,47 +339,134 @@ fn spi_trigger_setup(ui: &mut Ui, settings: &mut Settings) {
         .toggle(ui, &mut spi.select_high);
 }
 
-pub(crate) fn input_pattern(
-    ui: &mut Ui,
-    inputs: u16,
-    mask: &mut u16,
-    value: &mut u16,
-    enabled: bool,
-) {
-    ui.horizontal_wrapped(|ui| {
-        for pin in channel_indices(inputs) {
-            let bit = 1 << pin;
-            let (state, next) = match (*mask & bit != 0, *value & bit != 0) {
-                (false, _) => ("Any", "Click to require Low"),
-                (true, false) => ("Low", "Click to require High"),
-                (true, true) => ("High", "Click to allow either level"),
-            };
-            if ui
-                .add_enabled(
-                    enabled,
-                    Command::new(&format!("D{pin} {state}"))
-                        .selected(state != "Any")
-                        .tooltip(next),
-                )
-                .clicked()
-            {
-                match state {
-                    "Any" => *mask |= bit,
-                    "Low" => *value |= bit,
-                    _ => {
-                        *mask &= !bit;
-                        *value &= !bit;
+pub(crate) fn input_pattern(ui: &mut Ui, inputs: u16, mask: &mut u16, value: &mut u16) -> bool {
+    let before = (*mask, *value);
+    const COLUMNS: usize = 4;
+    let spacing = vec2(5.0, 4.0);
+    let width = (ui.available_width() - (COLUMNS - 1) as f32 * spacing.x) / COLUMNS as f32;
+    Grid::new("input pattern")
+        .num_columns(COLUMNS)
+        .spacing(spacing)
+        .min_col_width(width)
+        .min_row_height(24.0)
+        .show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 24.0;
+            ui.spacing_mut().button_padding = vec2(5.0, 2.0);
+            for (index, pin) in channel_indices(inputs).enumerate() {
+                let bit = 1 << pin;
+                let required = *mask & bit != 0;
+                let high = *value & bit != 0;
+                let (state, next, tint) = match (required, high) {
+                    (false, _) => ("Any", "Require Low", MUTED),
+                    (true, false) => ("Low", "Require High", TEXT),
+                    (true, true) => ("High", "Allow either level", ACCENT),
+                };
+                let name = format!("D{pin}");
+                let mut label = Atoms::default();
+                label.push_right(RichText::new(&name).monospace().size(11.0).color(TEXT));
+                label.push_right(RichText::new(state).size(11.0).color(tint));
+                let mut button = Button::new(label)
+                    .gap(4.0)
+                    .min_size(vec2(width, 24.0))
+                    .truncate();
+                if required {
+                    button = button
+                        .fill(tint.gamma_multiply(0.12))
+                        .stroke(Stroke::new(1.0, tint.gamma_multiply(0.46)));
+                }
+                let response = ui
+                    .add(button)
+                    .on_hover_text(format!("{name} · {state}\n{next}"));
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        response.enabled(),
+                        format!("{name} {state}"),
+                    )
+                });
+                if required && (response.hovered() || response.has_focus()) {
+                    ui.painter().rect_stroke(
+                        response.rect,
+                        6,
+                        Stroke::new(1.0, ACCENT),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if response.clicked() {
+                    match (required, high) {
+                        (false, _) => {
+                            *mask |= bit;
+                            *value &= !bit;
+                        }
+                        (true, false) => *value |= bit,
+                        (true, true) => {
+                            *mask &= !bit;
+                            *value &= !bit;
+                        }
                     }
                 }
+                if (index + 1) % COLUMNS == 0 {
+                    ui.end_row();
+                }
             }
-        }
-    });
+        });
+    before != (*mask, *value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui::vec2;
+
+    #[test]
+    fn pattern_tiles_keep_their_positions_while_cycling_through_levels() {
+        let context = egui::Context::default();
+        silogic_controls::theme::install_dark(&context);
+        let mut mask = 0;
+        let mut value = 0;
+        let mut draw = |events| {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(268.0, 200.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    input_pattern(ui, device::ALL_CHANNELS, &mut mask, &mut value);
+                },
+            );
+            output.textures_delta.clear();
+            let mut tiles = context.interactive_rects_last_pass();
+            tiles.sort_by(|a, b| {
+                a.min
+                    .y
+                    .total_cmp(&b.min.y)
+                    .then(a.min.x.total_cmp(&b.min.x))
+            });
+            assert_eq!(tiles.len(), 16);
+            (tiles, (mask, value))
+        };
+        let (tiles, _) = draw(vec![]);
+        let pos = tiles[15].center();
+        for expected in [(1 << 15, 0), (1 << 15, 1 << 15), (0, 0)] {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let (_, state) = draw(vec![
+                egui::Event::PointerMoved(pos),
+                button(true),
+                button(false),
+            ]);
+            assert_eq!(state, expected);
+            assert_eq!(draw(vec![]).0, tiles);
+        }
+    }
 
     #[test]
     fn pulse_summary_shows_the_active_qualifier_and_both_capture_intervals() {

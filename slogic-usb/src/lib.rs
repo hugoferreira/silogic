@@ -5,9 +5,11 @@
 //! capture phases without managing USB buffers or touching the filesystem.
 
 mod diagnostics;
+mod discovery;
 mod protocol;
 mod stream;
 pub use diagnostics::{DieTemperature, FirmwareDiagnostics, FirmwareState};
+pub use discovery::{DiscoveryUpdate, DiscoveryWatch, scan, watch_devices};
 pub use silogic_signal::{SampleSlice, SampleWidth, Samples};
 pub mod spi;
 
@@ -115,6 +117,11 @@ pub struct UsbInfo<'a> {
 }
 
 impl Device {
+    /// The operating system's identifier for this USB attachment.
+    pub fn id(&self) -> nusb::DeviceId {
+        self.info.id()
+    }
+
     pub fn name(&self) -> String {
         let id = self.info.device_address();
         match self
@@ -328,15 +335,6 @@ fn activate_capture_configuration(device: &nusb::Device) -> Result<(), Error> {
             .map_err(|error| Error::usb("Activate analyzer USB configuration", error))?;
     }
     Ok(())
-}
-
-pub fn scan() -> Result<Vec<Device>, Error> {
-    Ok(nusb::list_devices()
-        .wait()
-        .map_err(|e| Error::usb("Scan USB", e))?
-        .filter(|info| info.vendor_id() == VENDOR_ID && info.product_id() == PRODUCT_ID)
-        .map(|info| Device { info })
-        .collect())
 }
 
 #[derive(Clone, Copy, Debug)]

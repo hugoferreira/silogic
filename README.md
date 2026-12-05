@@ -27,8 +27,9 @@ it. To return to the demo later, choose **History → Open example**.
 
 1. Connect the SLogic16U3 over USB. Use a USB 3 port for the highest sample
    rates. Connect the analyzer ground to your circuit ground and a digital input
-   to the signal you want to record. Use **Scan USB** in the **Device** panel if
-   the analyzer does not appear.
+   to the signal you want to record. The **Device** panel updates when the
+   analyzer is connected or disconnected. If automatic USB discovery is
+   unavailable, use **Retry USB** in that panel.
 2. In **Device**, select the connected input, choose **Timer**, and set the
    **Sample rate** and **Capture duration**. Click **Start capture**.
 3. Choose **File → Save capture…** to save a native `.silogic` copy.

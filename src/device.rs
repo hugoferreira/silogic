@@ -329,10 +329,6 @@ impl Settings {
     }
 }
 
-pub fn scan() -> Result<Vec<Device>, String> {
-    slogic_usb::scan().map_err(|error| error.to_string())
-}
-
 pub fn record(
     device: &Device,
     settings: &Settings,

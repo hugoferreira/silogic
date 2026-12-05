@@ -40,8 +40,11 @@ fn main() -> std::process::ExitCode {
             }
         }
     }
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/silogic-icon.png"))
+        .expect("The embedded SiLogic icon must be a valid PNG");
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("SiLogic")
+        .with_icon(icon)
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([900.0, 655.0]);
     #[cfg(target_os = "macos")]

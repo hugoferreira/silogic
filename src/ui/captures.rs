@@ -88,37 +88,6 @@ impl App {
         self.capture_job.busy() || self.scan_running || self.device_diagnostics.reading()
     }
 
-    pub(super) fn scan(&mut self, ctx: &Context) {
-        if self.device_busy() {
-            return;
-        }
-        self.device_info_open = false;
-        self.device_diagnostics = super::device_panel::DiagnosticsStatus::Unread;
-        self.scan_running = true;
-        self.report("Scanning USB…", false);
-        self.worker(ctx, || Message::Devices(device::scan()));
-    }
-
-    pub(super) fn finish_scan(&mut self, result: Result<Vec<Device>, String>) {
-        self.scan_running = false;
-        self.device_index = 0;
-        match result {
-            Ok(devices) => {
-                let status = match devices.len() {
-                    0 => "No SLogic16U3 found".into(),
-                    1 => "Ready".into(),
-                    count => format!("{count} analyzers found"),
-                };
-                self.devices = devices;
-                self.report(status, false);
-            }
-            Err(error) => {
-                self.devices.clear();
-                self.report(error, true);
-            }
-        }
-    }
-
     pub(super) fn selected_device(&self) -> Option<&Device> {
         self.devices.get(self.device_index)
     }
@@ -137,7 +106,7 @@ impl App {
         let Some(device) = self.selected_device().cloned() else {
             self.panel = Panel::Device;
             self.sidebar_open = true;
-            self.scan(ctx);
+            self.start_usb_discovery(ctx);
             return;
         };
         let folder = self.folder.clone();

@@ -13,9 +13,9 @@ use silogic_controls::{
     theme::{ACCENT, ERROR, MUTED, RAISED, SELECTED, TEXT, WARNING},
     trailing,
 };
-use slogic_usb::{DieTemperature, FirmwareDiagnostics};
+use slogic_usb::{DieTemperature, DiscoveryUpdate, FirmwareDiagnostics};
 use std::{
-    sync::atomic::Ordering,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -23,7 +23,7 @@ use std::{
 pub(super) enum DiagnosticsStatus {
     #[default]
     Unread,
-    Reading,
+    Reading(Arc<()>),
     Ready {
         result: Result<FirmwareDiagnostics, String>,
         completed_at: Instant,
@@ -39,11 +39,77 @@ impl DiagnosticsStatus {
     }
 
     pub(super) fn reading(&self) -> bool {
-        matches!(self, Self::Reading)
+        matches!(self, Self::Reading(_))
+    }
+
+    pub(super) fn finish_read(
+        &mut self,
+        request: &Arc<()>,
+        result: Result<FirmwareDiagnostics, String>,
+    ) {
+        if matches!(self, Self::Reading(active) if Arc::ptr_eq(active, request)) {
+            *self = Self::finished(result);
+        }
     }
 }
 
 impl App {
+    pub(super) fn start_usb_discovery(&mut self, ctx: &Context) {
+        if self.usb_watch.is_some() || self.scan_running {
+            return;
+        }
+        let channel = self.tx.clone();
+        let ctx = ctx.clone();
+        match slogic_usb::watch_devices(move |update| {
+            if channel.send(Message::Devices(update)).is_err() {
+                return false;
+            }
+            ctx.request_repaint();
+            true
+        }) {
+            Ok(watch) => {
+                self.usb_watch = Some(watch);
+                self.usb_watch_error = None;
+                self.scan_running = true;
+            }
+            Err(error) => {
+                self.usb_watch_error = Some(format!("Could not start USB discovery. {error}"))
+            }
+        }
+    }
+
+    pub(super) fn update_usb_devices(&mut self, update: DiscoveryUpdate) {
+        let initial = std::mem::take(&mut self.scan_running);
+        self.usb_watch_error = update.notification_error;
+        if self.usb_watch_error.is_some() {
+            self.usb_watch = None;
+        }
+
+        let previous = self.selected_device().map(Device::id);
+        self.devices = update.devices;
+        self.device_index = self
+            .devices
+            .iter()
+            .position(|device| Some(device.id()) == previous)
+            .unwrap_or(0);
+        let selection_changed = previous != self.selected_device().map(Device::id);
+        if selection_changed {
+            self.device_info_open = false;
+            self.device_diagnostics = DiagnosticsStatus::Unread;
+        }
+
+        if !self.capture_job.busy() && !self.error && (initial || selection_changed) {
+            let status = match self.devices.len() {
+                0 if self.usb_watch_error.is_some() => "USB discovery unavailable".into(),
+                0 if previous.is_some() => "Analyzer disconnected".into(),
+                0 => "No SLogic16U3 found".into(),
+                1 => "Ready".into(),
+                count => format!("{count} analyzers found"),
+            };
+            self.report(status, false);
+        }
+    }
+
     pub(super) fn connection_status(&self) -> (&'static str, Color32) {
         if self.scan_running {
             ("Scanning…", WARNING)
@@ -174,9 +240,12 @@ impl App {
                     ui.painter().circle_filled(dot.center(), 3.0, tint);
                     ui.label(RichText::new(label).size(12.0).color(tint));
                     trailing(ui, |ui| {
-                        let idle = !self.device_busy();
-                        if ui.add_enabled(idle, Command::new("Scan USB")).clicked() {
-                            self.scan(ctx);
+                        if self.usb_watch_error.is_some()
+                            && ui
+                                .add_enabled(!self.device_busy(), Command::new("Retry USB"))
+                                .clicked()
+                        {
+                            self.start_usb_discovery(ctx);
                         }
                         if show_info_button {
                             let info = Command::new("Info")
@@ -217,12 +286,22 @@ impl App {
                 }
             });
 
-        if self.devices.is_empty() && !self.scan_running && !self.error {
+        if let Some(error) = &self.usb_watch_error {
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Connect the analyzer to a USB 3 port, then scan.")
+                RichText::new("Automatic USB discovery unavailable")
                     .size(12.0)
-                    .color(MUTED),
+                    .color(WARNING),
+            )
+            .on_hover_text(error);
+        } else if self.devices.is_empty() && !self.scan_running && !self.error {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(
+                    "Connect the analyzer to a USB 3 port. It will appear automatically.",
+                )
+                .size(12.0)
+                .color(MUTED),
             );
         }
         if self.error {
@@ -274,9 +353,11 @@ impl App {
             return;
         }
         if let Some(device) = self.selected_device().cloned() {
-            self.device_diagnostics = DiagnosticsStatus::Reading;
+            let request = Arc::new(());
+            self.device_diagnostics = DiagnosticsStatus::Reading(request.clone());
             self.worker(ctx, move || {
                 Message::DeviceDiagnostics(
+                    request,
                     device
                         .firmware_diagnostics()
                         .map_err(|error| error.to_string()),
@@ -341,7 +422,7 @@ fn firmware_diagnostic_fields(ui: &mut Ui, status: &DiagnosticsStatus) {
             );
             return;
         }
-        DiagnosticsStatus::Reading => {
+        DiagnosticsStatus::Reading(_) => {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label("Reading firmware diagnostics…");
@@ -716,7 +797,10 @@ mod tests {
         let ctx = Context::default();
         theme::install_dark(&ctx);
         for (status, expected) in [
-            (DiagnosticsStatus::Reading, "Reading firmware diagnostics…"),
+            (
+                DiagnosticsStatus::Reading(Arc::new(())),
+                "Reading firmware diagnostics…",
+            ),
             (
                 DiagnosticsStatus::finished(Err("USB transfer failed".into())),
                 "Diagnostics read failed",
@@ -733,5 +817,39 @@ mod tests {
                     .any(|shape| contains_text(&shape.shape, expected))
             );
         }
+    }
+
+    #[test]
+    fn a_late_diagnostic_reply_does_not_replace_the_current_read() {
+        let old_request = Arc::new(());
+        let request = Arc::new(());
+        let mut status = DiagnosticsStatus::Reading(request.clone());
+        status.finish_read(&old_request, Err("The former analyzer disconnected".into()));
+        assert!(status.reading());
+        status.finish_read(&request, Err("An error from the current analyzer".into()));
+        assert!(
+            matches!(status, DiagnosticsStatus::Ready { result: Err(message), .. }
+            if message == "An error from the current analyzer")
+        );
+    }
+
+    #[test]
+    fn an_offline_usb_update_does_not_replace_an_active_capture_status() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, Some("unused.png".into()), None);
+        app.scan_running = true;
+        app.capture_job = CaptureJob::Recording {
+            cancel: Arc::new(false.into()),
+            phase: Some(Phase::Recording),
+            progress: None,
+        };
+        app.report("Recording…", false);
+        app.update_usb_devices(DiscoveryUpdate {
+            devices: Vec::new(),
+            notification_error: None,
+        });
+        assert_eq!(app.connection_status().0, "Offline");
+        assert_eq!(app.status, "Recording…");
+        assert!(app.capture_job.busy());
     }
 }

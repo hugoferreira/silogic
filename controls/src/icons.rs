@@ -9,6 +9,8 @@ pub enum Icon {
     Save,
     Back,
     Forward,
+    ChevronLeft,
+    ChevronRight,
     ChevronDown,
     Device,
     Record,
@@ -63,6 +65,8 @@ impl Icon {
             Self::Save => shared(SharedIcon::Save),
             Self::Back => shared(SharedIcon::Undo),
             Self::Forward => shared(SharedIcon::Redo),
+            Self::ChevronLeft => path(&[(9.5, 3.5), (5.0, 8.0), (9.5, 12.5)]),
+            Self::ChevronRight => shared(SharedIcon::Next),
             Self::ChevronDown => path(&[(4.5, 6.0), (8.0, 9.5), (11.5, 6.0)]),
             Self::Device => shared(SharedIcon::Chip),
             Self::Record => {
