@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
-members = ["controls", "logicraft-ui", "slogic-usb"]
+members = ["controls", "slogic-usb"]
 resolver = "3"
 
 [profile.dev.package.silogic]

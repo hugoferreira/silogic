@@ -1,9 +1,0 @@
-[package]
-name = "logicraft-ui"
-version = "0.1.0"
-edition = "2024"
-license = "MIT AND GPL-2.0-or-later"
-description = "Reusable egui controls from Logicraft"
-
-[dependencies]
-egui = "=0.36.2"
