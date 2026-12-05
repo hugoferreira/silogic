@@ -13,7 +13,7 @@
   <meta property="og:image:alt" content="SiLogic with a per-input activity map, a time ruler, decoder annotations, and digital waveforms.">
   <title>SiLogic · Desktop logic analyzer for the SLogic16U3</title>
   <link rel="canonical" href="https://hugosereno.com/silogic/">
-  <link rel="stylesheet" href="site.css?v=e3e0ed7e2420">
+  <link rel="stylesheet" href="site.css?v=f2cb2bbe8617">
   <script src="site.js?v=fbe352d4b2b0" defer></script>
 </head>
 <body id="top">
@@ -73,7 +73,7 @@
           <p>The <strong>Next capture</strong> summary stays visible while the settings scroll. This example arms for a <strong>500–2,000 ns high pulse on D7</strong> while D6 stays low. Of the 20 ms record, 5 ms comes before the trigger and 15 ms follows it.</p>
           <p>Qualifiers can check other inputs at the trigger or hold through a pulse. An SPI word trigger also lets you choose clock mode, bit order, and chip select.</p>
         </div>
-        <figure>
+        <figure class="panel-figure" style="--panel-pixels: 607px">
           <a class="screenshot" data-shot href="screenshots/armed-trigger.webp" aria-label="Enlarge the trigger summary screenshot">
             <img src="screenshots/armed-trigger.webp" width="607" height="225" loading="lazy" decoding="async" alt="Next capture summary with a 20 ms record, a 500 to 2,000 ns high pulse on D7 qualified by D6 low, and a 5 ms pre-trigger interval.">
           </a>
@@ -81,13 +81,13 @@
         </figure>
       </article>
 
-      <article class="feature split recording-feature" aria-labelledby="live-title">
+      <article class="feature" aria-labelledby="live-title">
         <div class="feature-copy">
           <h3 id="live-title">Zoom into a live recording</h3>
           <p>Scroll or pinch to zoom and drag to pan. <strong>Scale → Latest samples</strong> shows individual edges in the most recent 1,024 samples. <strong>Fit preview</strong> brings back the rolling overview.</p>
           <p><strong>Freeze preview</strong> holds the waveform while acquisition continues. The <strong>Recording</strong> panel still reports samples written, pending writes, memory, and disk use.</p>
         </div>
-        <figure>
+        <figure class="workspace-figure">
           <a class="screenshot" data-shot href="screenshots/live-detail.webp" aria-label="Enlarge the live waveform detail screenshot">
             <img src="screenshots/live-detail.webp" width="1988" height="888" loading="lazy" decoding="async" alt="Live preview showing exact recent samples and individually resolved SPI clock, MOSI, and MISO edges.">
           </a>
@@ -102,37 +102,35 @@
           <h2 id="analysis-title">Find an event and measure it</h2>
           <p>Navigate from the activity map to individual edges, or jump directly to a recorded trigger. Set time zero at the trigger to read events before and after it.</p>
         </div>
-        <article class="measure-layout" aria-labelledby="measure-title">
-          <div class="measure-story">
-            <div class="feature-copy">
-              <h3 id="measure-title">Measure the I²C clock between A and B</h3>
-              <p>Open <strong>Measure</strong>, choose <strong>D2 · I²C SCL</strong>, and place A and B around the clock burst. SiLogic snaps markers near signal edges and shades the chosen input over the measured span. Run <strong>Measure A–B</strong> to see edge counts, duty cycle, average frequency and period, and complete pulse-width ranges.</p>
-            </div>
-            <figure>
-              <a class="screenshot" data-shot href="screenshots/marker-selection.webp" aria-label="Enlarge the A–B waveform screenshot">
-                <img src="screenshots/marker-selection.webp" width="1115" height="585" loading="lazy" decoding="async" alt="A and B markers in the ruler, with only the D2 I²C SCL waveform row shaded over the interval.">
-              </a>
-              <figcaption>The highlighted row identifies the input being measured.</figcaption>
-            </figure>
+        <article aria-labelledby="measure-title">
+          <div class="feature-copy">
+            <h3 id="measure-title">Measure the I²C clock between A and B</h3>
+            <p>Open <strong>Measure</strong>, choose <strong>D2 · I²C SCL</strong>, and place A and B around the clock burst. SiLogic snaps markers near signal edges and shades the measured input. Select <strong>Measure A–B</strong> to see edge counts, duty cycle, average frequency and period, and complete pulse widths.</p>
           </div>
-          <figure class="portrait">
-            <a class="screenshot" data-shot href="screenshots/measurement-results.webp" aria-label="Enlarge the A–B results screenshot">
-              <img src="screenshots/measurement-results.webp" width="624" height="990" loading="lazy" decoding="async" alt="A–B measurement panel showing D2 I²C SCL, a 326.667 µs span, 50.00% high time, and a 61.224 kHz average frequency.">
+          <figure class="workspace-figure analysis-figure" style="--panel-pixels: 632px">
+            <a class="screenshot" data-shot href="screenshots/measure-workspace.webp" aria-label="Enlarge the full A–B measurement workspace">
+              <picture>
+                <source media="(max-width: 860px)" srcset="screenshots/measurement-results.webp?v=6bbb9fa6e199" width="632" height="1076">
+                <img src="screenshots/measure-workspace.webp" width="1776" height="1140" loading="lazy" decoding="async" alt="The Measure panel shows D2 I²C SCL selected and the results for a 326.667 µs A–B interval.">
+              </picture>
             </a>
-            <figcaption>The demo interval measures 326.667 µs with a 61.224 kHz clock and 50% high time.</figcaption>
+            <figcaption>D2 stays high for half of the selected 326.667 µs interval. The average clock frequency is 61.224 kHz.</figcaption>
           </figure>
         </article>
 
-        <article class="feature split" aria-labelledby="find-title">
+        <article class="feature" aria-labelledby="find-title">
           <div class="feature-copy">
             <h3 id="find-title">Find the next edge, pattern, or pulse</h3>
             <p><strong>Find</strong> has separate Edge, Pattern, and Pulse modes. Step through transitions on one input, require specific levels across several inputs, or find the next complete high or low pulse within a width range. Search in either direction without clearing your A–B results.</p>
           </div>
-          <figure>
-            <a class="screenshot" data-shot href="screenshots/pulse-finder.webp" aria-label="Enlarge the pulse finder screenshot">
-              <img src="screenshots/pulse-finder.webp" width="655" height="528" loading="lazy" decoding="async" alt="Find signals panel using Pulse mode to search D2 I²C SCL for a high pulse from 7,000 to 9,000 ns, with a matching pulse reported.">
+          <figure class="workspace-figure analysis-figure" style="--panel-pixels: 632px">
+            <a class="screenshot" data-shot href="screenshots/find-workspace.webp" aria-label="Enlarge the full pulse search workspace">
+              <picture>
+                <source media="(max-width: 860px)" srcset="screenshots/pulse-finder.webp?v=b8c224abf8b7" width="632" height="554">
+                <img src="screenshots/find-workspace.webp" width="1776" height="1140" loading="lazy" decoding="async" alt="The Find panel shows a 7,000 to 9,000 ns high-pulse search for D2 I²C SCL and its matching result.">
+              </picture>
             </a>
-            <figcaption>Find reports an 8.167 µs high pulse at 277.167 µs on the demo’s I²C clock.</figcaption>
+            <figcaption>The search highlights an 8.167 µs high pulse starting at 277.167 µs on the demo’s I²C clock.</figcaption>
           </figure>
         </article>
       </div>
@@ -148,25 +146,25 @@
           <h3 id="decoder-inputs-title">Map the decoder to named inputs</h3>
           <p>Open a decoder in <strong>Inspect</strong>. Each input choice shows its physical pin and capture label. For I²C, select separate inputs for <strong>Data (SDA)</strong> and <strong>Clock (SCL)</strong>. The decoder follows SCL and detects the address format automatically.</p>
         </div>
-        <figure class="portrait">
+        <figure class="panel-figure" style="--panel-pixels: 690px">
           <a class="screenshot" data-shot href="screenshots/i2c-decoder.webp" aria-label="Enlarge the I²C decoder input screenshot">
             <img src="screenshots/i2c-decoder.webp" width="690" height="420" loading="lazy" decoding="async" alt="The Edit I²C decoder dialog maps Data (SDA) to D1 · I²C SDA and Clock (SCL) to D2 · I²C SCL, with Apply next to Cancel.">
           </a>
           <figcaption>The example maps SDA to D1 and SCL to D2 by their capture labels.</figcaption>
         </figure>
       </article>
-      <article class="feature split protocol-layout" aria-labelledby="packet-scope-title">
-        <figure>
-          <a class="screenshot" data-shot href="screenshots/packet-scope.webp?v=f895e62fb789" aria-label="Enlarge the SPI packet table screenshot">
-            <img src="screenshots/packet-scope.webp?v=f895e62fb789" width="1988" height="354" loading="lazy" decoding="async" alt="SPI packet table with a fixed viewport scope, the selected MOSI 0x9F and MISO 0x00 word, and a shared chip-select assertion time.">
-          </a>
-          <figcaption>The selected SPI word sends <code>0x9F</code> and receives <code>0x00</code>. The chip-select time identifies the words in the same transaction.</figcaption>
-        </figure>
+      <article class="feature" aria-labelledby="packet-scope-title">
         <div class="feature-copy">
           <h3 id="packet-scope-title">Choose the scope before you export</h3>
           <p><strong>Scope</strong> can decode the visible time, use the A–B interval, or search the full recording. A viewport result keeps the time range it was decoded from when you pan.</p>
           <p>Selecting a packet highlights its waveform interval. Use <strong>Export CSV</strong> for the displayed rows or all matches, including results beyond the table’s display limit.</p>
         </div>
+        <figure class="workspace-figure">
+          <a class="screenshot" data-shot href="screenshots/packet-scope.webp?v=f895e62fb789" aria-label="Enlarge the SPI packet table screenshot">
+            <img src="screenshots/packet-scope.webp?v=f895e62fb789" width="1988" height="354" loading="lazy" decoding="async" alt="SPI packet table with a fixed viewport scope, the selected MOSI 0x9F and MISO 0x00 word, and a shared chip-select assertion time.">
+          </a>
+          <figcaption>The selected SPI word sends <code>0x9F</code> and receives <code>0x00</code>. The chip-select time identifies the words in the same transaction.</figcaption>
+        </figure>
       </article>
       <article class="demo" id="example" aria-labelledby="example-title">
         <div>
@@ -220,7 +218,7 @@
         <p><strong>Device → Info</strong> shows the negotiated link speed next to the active bank, the configured sample rate, and the maximum rate of each bank. The expandable USB identifiers can be copied for a support report.</p>
         <p><strong>Refresh diagnostics</strong> shows the last read attempt. Firmware support determines whether SiLogic can report die temperature, power and clock state, and diagnostic registers.</p>
       </div>
-      <figure>
+      <figure class="panel-figure" style="--panel-pixels: 824px">
         <a class="screenshot" data-shot href="screenshots/analyzer-diagnostics.webp" aria-label="Enlarge the device diagnostics screenshot">
           <img src="screenshots/analyzer-diagnostics.webp" width="824" height="833" loading="lazy" decoding="async" alt="Device information for an SLogic16U3 with a 5 Gb/s USB link, 16-input bank, 100 MS/s configured rate, 200 MS/s ceiling, and no temperature reading reported.">
         </a>

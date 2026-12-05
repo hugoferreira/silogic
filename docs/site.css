@@ -13,6 +13,9 @@
   --dark-muted: #b6c9bf;
   --dark-line: #314641;
   --mint: #a5f0d3;
+  --workspace-width: 1050px;
+  --screenshot-padding: 4px;
+  --screenshot-border: 1px;
   --mono: ui-monospace, "SF Mono", Consolas, monospace;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   line-height: 1.6;
@@ -102,14 +105,15 @@ h3 { font-size: clamp(1.25rem, 2.3vw, 1.85rem); letter-spacing: -0.035em; font-w
 
 .screenshot {
   display: block;
-  padding: 4px;
-  border: 1px solid #465e56;
+  padding: var(--screenshot-padding);
+  border: var(--screenshot-border) solid #465e56;
   border-radius: 10px;
   background: #171d1c;
   box-shadow: 0 12px 32px -19px #101a1980;
   cursor: zoom-in;
 }
 .screenshot:hover { border-color: #2f9f80; }
+.screenshot picture { display: block; }
 .screenshot img { border-radius: 5px; }
 .hero .screenshot, .section-dark .screenshot { background: #202a28; border-color: #58736a; box-shadow: 0 18px 42px -15px #050b09; }
 .hero .screenshot:hover, .section-dark .screenshot:hover { border-color: var(--mint); }
@@ -118,7 +122,7 @@ h3 { font-size: clamp(1.25rem, 2.3vw, 1.85rem); letter-spacing: -0.035em; font-w
 .mode-grid > div { background: var(--white); border: 1px solid var(--line); border-radius: 10px; padding: clamp(1rem, 2.3vw, 1.4rem); }
 .mode-grid dt { font-size: 1.05rem; font-weight: 690; letter-spacing: -0.02em; }
 .mode-grid dd { margin-top: 0.3rem; color: var(--muted); font-size: 0.94rem; }
-.split, .measure-layout, .comparison-heading, .technical-grid, .automation-grid, .start-grid {
+.split, .comparison-heading, .technical-grid, .automation-grid, .start-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: center;
@@ -126,11 +130,11 @@ h3 { font-size: clamp(1.25rem, 2.3vw, 1.85rem); letter-spacing: -0.035em; font-w
 }
 .feature { margin-top: clamp(2.4rem, 6vw, 4rem); padding-top: clamp(2.25rem, 5vw, 3.5rem); border-top: 1px solid var(--line); }
 .feature-copy { min-width: 0; }
-.recording-feature { grid-template-columns: minmax(0, 1.16fr) minmax(0, 0.84fr); }
-.portrait { width: min(100%, 380px); justify-self: center; }
-.measure-layout { grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.92fr); align-items: start; }
-.measure-story > figure { margin-top: 1.55rem; }
-.protocol-layout { grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.9fr); }
+.panel-figure, .analysis-figure {
+  --panel-width: calc(var(--panel-pixels) / 2 + 2 * (var(--screenshot-padding) + var(--screenshot-border)));
+}
+.panel-figure { width: min(100%, var(--panel-width)); justify-self: center; }
+.workspace-figure { width: min(100%, var(--workspace-width)); margin: 1.55rem auto 0; }
 .demo {
   display: flex;
   flex-wrap: wrap;
@@ -149,11 +153,10 @@ h3 { font-size: clamp(1.25rem, 2.3vw, 1.85rem); letter-spacing: -0.035em; font-w
 .comparison-heading { grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr); align-items: end; margin-bottom: 1.9rem; }
 .comparison-heading p, .comparison-note { color: var(--dark-muted); }
 .comparison-heading strong, .comparison-note strong { color: var(--dark-text); }
-.comparison-figure { width: min(100%, 1050px); margin-inline: auto; }
+.comparison-figure, .trace-gallery { width: min(100%, var(--workspace-width)); margin-inline: auto; }
 .comparison-note { max-width: 76ch; margin: 1.3rem auto 0; }
-.trace-gallery { display: grid; gap: clamp(1.4rem, 3vw, 2rem); max-width: 1050px; }
+.trace-gallery { display: grid; gap: clamp(1.4rem, 3vw, 2rem); }
 .hardware { grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr); }
-.hardware figure { max-width: 430px; justify-self: center; }
 .technical-grid { grid-template-columns: minmax(0, 1.54fr) minmax(0, 0.82fr); align-items: start; }
 .formats { width: 100%; margin-top: 1.3rem; border-collapse: collapse; text-align: left; font-size: 0.92rem; }
 .formats th, .formats td { padding: 0.65rem 0.55rem; border-bottom: 1px solid #c7d8cb; vertical-align: top; }
@@ -193,11 +196,11 @@ h3 { font-size: clamp(1.25rem, 2.3vw, 1.85rem); letter-spacing: -0.035em; font-w
 .viewer p { margin-top: 0.55rem; color: var(--dark-muted); font-size: 0.86rem; }
 
 @media (max-width: 860px) {
-  .hero-inner, .split, .measure-layout, .comparison-heading, .technical-grid, .automation-grid, .start-grid { grid-template-columns: minmax(0, 1fr); }
+  .hero-inner, .split, .comparison-heading, .technical-grid, .automation-grid, .start-grid { grid-template-columns: minmax(0, 1fr); }
   .hero-copy p { max-width: 56ch; }
   .hero-figure { max-width: 660px; }
-  .portrait, .hardware figure { justify-self: start; }
-  .protocol-layout .feature-copy { grid-row: 1; }
+  .panel-figure { justify-self: start; }
+  .analysis-figure { width: min(100%, var(--panel-width)); margin-inline-start: 0; }
   .header-inner { flex-wrap: wrap; gap: 0.4rem 0.8rem; padding-top: 0.6rem; }
   .main-nav { order: 3; width: 100%; gap: 0.55rem clamp(0.65rem, 3vw, 1.45rem); padding-block: 0.45rem 0.7rem; }
 }
