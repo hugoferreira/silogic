@@ -42,15 +42,24 @@ impl App {
     }
 
     pub(super) fn capture_action(&self) -> (Command<'static>, bool) {
-        if let CaptureJob::Recording { cancel, phase, .. } = &self.capture_job {
+        if let CaptureJob::Recording {
+            cancel,
+            phase,
+            progress,
+        } = &self.capture_job
+        {
             let stopping = cancel.load(Ordering::Relaxed);
             match phase {
                 Some(Phase::Finishing) => return (Command::new("Processing…"), false),
                 Some(Phase::Recording) if !stopping => {
                     return (
-                        Command::new("Stop capture")
-                            .icon(Icon::Stop)
-                            .appearance(Appearance::Primary),
+                        Command::new(if progress.is_some() {
+                            "Stop recording"
+                        } else {
+                            "Stop capture"
+                        })
+                        .icon(Icon::Stop)
+                        .appearance(Appearance::Primary),
                         true,
                     );
                 }

@@ -163,7 +163,7 @@ mod tests {
                     screen_rect: Some(bounds),
                     ..Default::default()
                 },
-                |ui| drawing.draw(ui, bounds, Some(&preview)),
+                |ui| drawing.draw(ui, bounds, Some(&preview), None),
             );
             output.textures_delta.clear();
             output

@@ -65,6 +65,8 @@ This roadmap records the visual audit of the seven screenshots published in `26f
 
 **Acceptance checks.** During synthetic replay, verify that live, frozen, and stopped states are distinguishable. While the preview is frozen, show continued recording progress and confirm that samples are still written. Check the preview time window, elapsed time, output destination, and available health indicators from the recording view. Verify behavior with all 16 inputs and exercise the same status transitions on hardware when available.
 
+**Implemented.** Recording has its own sidebar with recorded time, samples written, pending writes, memory, file allocation, and destination. The preview has intermediate time ticks and can reuse names from the previous capture by physical pin. Native renders cover live and frozen 16-input views. The freeze test advances the written sample count while the displayed snapshot stays fixed, then resumes and clears it on stop. The `profile_continuous_pipeline` dev-profile test on Apple M1 Pro sustained 400.0 MB/s before and after over 4 GiB of synthetic replay. The `live_preview_records_on_connected_analyzer` smoke test reopened recordings at 5 MS/s with four inputs and 100 MS/s with 16 inputs. First-preview times were 17 and 9 ms before and 19 and 13 ms after, respectively.
+
 ## 5. Separate search from measurement and expose the result
 
 [Timing markers](screenshots/timing-markers.webp) · [SPI packets](screenshots/spi-packets.webp)

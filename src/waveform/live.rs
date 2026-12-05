@@ -1,5 +1,9 @@
 use super::{BORDER, CHANNEL_LABELS, GRAPH, MUTED, StrokeBatch, channel_color, duration};
-use crate::{capture::channel_indices, device::continuous::Preview};
+use crate::{
+    capture::{Capture, channel_enabled, channel_indices},
+    device::continuous::Preview,
+    session::Layout,
+};
 use eframe::egui::{self, Align2, FontId, Mesh, Rect, Stroke, Ui, pos2};
 use std::sync::{Arc, Weak};
 
@@ -11,7 +15,13 @@ pub struct LiveDrawing {
 }
 
 impl LiveDrawing {
-    pub fn draw(&mut self, ui: &Ui, bounds: Rect, preview: Option<&Arc<Preview>>) {
+    pub fn draw(
+        &mut self,
+        ui: &Ui,
+        bounds: Rect,
+        preview: Option<&Arc<Preview>>,
+        labels: Option<(&Capture, &Layout)>,
+    ) {
         let painter = ui.painter();
         painter.rect_filled(bounds, 0, GRAPH);
         let Some(preview) = preview else {
@@ -26,13 +36,30 @@ impl LiveDrawing {
         };
 
         let plot = Rect::from_min_max(
-            pos2(bounds.left() + 74.0, bounds.top() + 35.0),
+            pos2(
+                bounds.left() + if labels.is_some() { 133.0 } else { 78.0 },
+                bounds.top() + 39.0,
+            ),
             pos2(bounds.right() - 16.0, bounds.bottom() - 14.0),
         );
-        for (sample, x, anchor) in [
-            (preview.first, plot.left(), Align2::LEFT_BOTTOM),
-            (preview.end, plot.right(), Align2::RIGHT_BOTTOM),
-        ] {
+        painter.text(
+            pos2(plot.left(), bounds.top() + 5.0),
+            Align2::LEFT_TOP,
+            "Time since recording started",
+            FontId::proportional(11.0),
+            MUTED,
+        );
+        let divisions = if plot.width() >= 460.0 { 4 } else { 2 };
+        let span = preview.end - preview.first;
+        for tick in 0..=divisions {
+            let sample =
+                preview.first + (span / divisions) * tick + (span % divisions) * tick / divisions;
+            let x = plot.left() + plot.width() * tick as f32 / divisions as f32;
+            let anchor = match tick {
+                0 => Align2::LEFT_BOTTOM,
+                tick if tick == divisions => Align2::RIGHT_BOTTOM,
+                _ => Align2::CENTER_BOTTOM,
+            };
             painter.text(
                 pos2(x, plot.top() - 7.0),
                 anchor,
@@ -40,6 +67,7 @@ impl LiveDrawing {
                 FontId::monospace(11.0),
                 MUTED,
             );
+            painter.vline(x, plot.y_range(), Stroke::new(1.0, BORDER));
         }
         painter.hline(plot.x_range(), plot.top(), Stroke::new(1.0, BORDER));
         let row_height = (plot.height() / preview.inputs.count_ones() as f32).clamp(8.0, 45.0);
@@ -52,6 +80,30 @@ impl LiveDrawing {
                 FontId::monospace(11.0),
                 channel_color(pin),
             );
+            if let Some((capture, layout)) = labels
+                && channel_enabled(capture.enabled_channels, pin)
+            {
+                let name = if layout.aliases[pin].is_empty() {
+                    &capture.names[pin]
+                } else {
+                    &layout.aliases[pin]
+                };
+                if name != CHANNEL_LABELS[pin] {
+                    let left = bounds.left() + 49.0;
+                    painter
+                        .with_clip_rect(Rect::from_min_max(
+                            pos2(left, plot.top()),
+                            pos2(plot.left() - 5.0, plot.bottom()),
+                        ))
+                        .text(
+                            pos2(left, y),
+                            Align2::LEFT_CENTER,
+                            name,
+                            FontId::proportional(11.0),
+                            MUTED,
+                        );
+                }
+            }
             painter.hline(
                 plot.x_range(),
                 y + row_height * 0.5,

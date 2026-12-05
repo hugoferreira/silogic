@@ -70,6 +70,12 @@ impl Progress {
         self.preview.lock().unwrap().is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_test_preview(&self, preview: Preview) {
+        self.writer.lock().unwrap().samples = preview.end;
+        *self.preview.lock().unwrap() = Some(Arc::new(preview));
+    }
+
     fn publish_preview(&self, live: &mut preview::Rolling) {
         if let Some(snapshot) = live.snapshot() {
             *self.preview.lock().unwrap() = Some(Arc::new(snapshot));
@@ -101,6 +107,10 @@ pub struct Finished {
     pub interruption: Option<String>,
 }
 
+pub fn destination(folder: &Path) -> PathBuf {
+    folder.join("captures")
+}
+
 pub fn record(
     device: &Device,
     settings: &Settings,
@@ -118,7 +128,7 @@ pub fn record(
         .validate(device.link_speed())
         .map_err(|error| CaptureError::Failed(error.to_string()))?;
     let width = SampleWidth::from_bits(settings.channel_mode() as u8).unwrap();
-    let folder = folder.join("captures");
+    let folder = destination(folder);
     fs::create_dir_all(&folder).map_err(storage_error)?;
     let writer =
         Writer::new(&folder, width, progress.rate, config.inputs).map_err(storage_error)?;

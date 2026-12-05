@@ -93,6 +93,7 @@ pub struct App {
     comparison: Option<Box<analysis::Comparison>>,
     opening_comparison: bool,
     show_live: bool,
+    reuse_live_labels: bool,
     live_drawing: waveform::LiveDrawing,
     frozen_preview: Option<Arc<crate::device::continuous::Preview>>,
     close_after_recording: bool,
@@ -168,6 +169,7 @@ impl App {
             comparison: None,
             opening_comparison: false,
             show_live: true,
+            reuse_live_labels: false,
             live_drawing: waveform::LiveDrawing::default(),
             frozen_preview: None,
             close_after_recording: false,
@@ -527,12 +529,15 @@ impl App {
                 if self.continuous_progress().is_some() {
                     if ui
                         .add(
-                            Command::new("Live preview")
-                                .icon(Icon::Pulse)
-                                .selected(self.show_live)
-                                .tooltip(
-                                    "Switch between the running recording and the previous capture",
-                                ),
+                            Command::new(if self.show_live {
+                                "Previous capture"
+                            } else {
+                                "Live preview"
+                            })
+                            .icon(Icon::Pulse)
+                            .tooltip(
+                                "Switch between the running recording and the previous capture",
+                            ),
                         )
                         .clicked()
                     {
@@ -541,13 +546,14 @@ impl App {
                     if self.show_live {
                         let frozen = self.frozen_preview.is_some();
                         let label = if frozen {
-                            "Resume preview"
+                            "Resume live preview"
                         } else {
                             "Freeze preview"
                         };
-                        let have_preview = self
-                            .continuous_progress()
-                            .is_some_and(|progress| progress.has_preview());
+                        let have_preview = frozen
+                            || self
+                                .continuous_progress()
+                                .is_some_and(|progress| progress.has_preview());
                         if ui
                             .add_enabled(
                                 have_preview,
@@ -557,13 +563,14 @@ impl App {
                             )
                             .clicked()
                         {
-                            self.frozen_preview = if frozen {
-                                None
-                            } else {
-                                self.continuous_progress()
-                                    .and_then(|progress| progress.preview())
-                            };
+                            self.toggle_preview_freeze();
                         }
+                        ui.label(if self.frozen_preview.is_some() {
+                            "Preview frozen"
+                        } else {
+                            "Live preview"
+                        })
+                        .on_hover_text(self.preview_status());
                         return;
                     }
                     divider(ui);
@@ -677,7 +684,14 @@ impl App {
                 for (panel, label) in [
                     (Panel::Inspect, "Inspect"),
                     (Panel::History, "History"),
-                    (Panel::Device, "Device"),
+                    (
+                        Panel::Device,
+                        if self.continuous_progress().is_some() {
+                            "Recording"
+                        } else {
+                            "Device"
+                        },
+                    ),
                 ] {
                     if tabs::sidebar_tab(ui, label, self.panel == panel).clicked() {
                         self.panel = panel;
@@ -694,7 +708,7 @@ impl App {
             });
             ui.add_space(9.0);
             rule(ui);
-            if self.panel == Panel::Device {
+            if self.panel == Panel::Device && self.continuous_progress().is_none() {
                 ui.add_space(8.0);
                 crate::acquisition::capture_summary(ui, &self.library.settings, self.device_link());
             }
@@ -705,6 +719,9 @@ impl App {
                     match self.panel {
                         Panel::Inspect => self.inspect(ui, &ctx),
                         Panel::History => self.history(ui, &ctx),
+                        Panel::Device if self.continuous_progress().is_some() => {
+                            self.recording_panel(ui)
+                        }
                         Panel::Device => self.device_panel(ui, &ctx),
                     }
                 });
@@ -1239,11 +1256,11 @@ impl App {
                 }
                 child(ui, canvas, "wave", |ui| {
                     if live {
-                        let preview = self.frozen_preview.clone().or_else(|| {
-                            self.continuous_progress()
-                                .and_then(|progress| progress.preview())
-                        });
-                        self.live_drawing.draw(ui, canvas, preview.as_ref());
+                        let preview = self.shown_preview();
+                        let labels = self
+                            .reuse_live_labels
+                            .then_some((self.capture.as_ref(), &self.nav.layout));
+                        self.live_drawing.draw(ui, canvas, preview.as_ref(), labels);
                         return;
                     }
                     if let Some(index) = waveform::draw(
@@ -1389,13 +1406,15 @@ pub(crate) fn protocol_color(protocol: Protocol) -> Color32 {
     }
 }
 
-fn key_value(ui: &mut Ui, key: &str, value: &str) {
+fn key_value(ui: &mut Ui, key: &str, value: &str) -> egui::Response {
     ui.horizontal(|ui| {
         ui.label(RichText::new(key).size(12.0).color(MUTED));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(value).size(12.0).color(TEXT).monospace());
-        });
-    });
+            ui.label(RichText::new(value).size(12.0).color(TEXT).monospace())
+        })
+        .inner
+    })
+    .inner
 }
 
 #[cfg(test)]
