@@ -78,6 +78,7 @@ pub struct App {
     search: String,
     selected: Option<usize>,
     panel: Panel,
+    sidebar_open: bool,
     packet_list: bool,
     devices: Vec<Device>,
     device_index: usize,
@@ -152,6 +153,7 @@ impl App {
             } else {
                 Panel::Device
             },
+            sidebar_open: true,
             packet_list: true,
             devices: Vec::new(),
             device_index: 0,
@@ -456,14 +458,19 @@ impl App {
             }
             divider(ui);
             let right_width = if cfg!(target_os = "macos") {
-                340.0
+                232.0
             } else {
-                448.0
+                340.0
             };
             let capture_width = (ui.available_width() - right_width).clamp(64.0, 212.0);
+            let title = if self.show_live && self.continuous_progress().is_some() {
+                "Live recording".to_owned()
+            } else {
+                format!("{} · {}", self.capture_source.label(), self.capture.title)
+            };
             if ui
                 .add(
-                    Command::new(&self.capture.title)
+                    Command::new(&title)
                         .icon(Icon::Pulse)
                         .appearance(Appearance::Context)
                         .label_width(capture_width)
@@ -473,6 +480,7 @@ impl App {
                 .clicked()
             {
                 self.panel = Panel::History;
+                self.sidebar_open = true;
             }
             let left = ui.cursor().left();
             let right = trailing(ui, |ui| {
@@ -486,20 +494,20 @@ impl App {
                     self.toggle_capture(&ctx);
                 }
                 divider(ui);
-                let (status, tint) = self.connection_status();
-                let device_label = format!("SLogic16U3 {}", status.to_ascii_lowercase());
-                if ui
-                    .add(
-                        Command::new(&device_label)
-                            .icon(Icon::Device)
-                            .appearance(Appearance::Quiet)
-                            .selected(self.panel == Panel::Device)
-                            .tint(tint)
-                            .tooltip("Open device setup"),
-                    )
-                    .clicked()
-                {
-                    self.panel = Panel::Device;
+                let (status, _) = self.connection_status();
+                let device_label = format!("Device · {status}");
+                let command = if self.sidebar_open {
+                    Command::new(&device_label)
+                        .icon(Icon::Device)
+                        .tooltip("Open device setup")
+                } else {
+                    Command::new("Show sidebar")
+                };
+                if ui.add(command).clicked() {
+                    if self.sidebar_open {
+                        self.panel = Panel::Device;
+                    }
+                    self.sidebar_open = true;
                 }
             })
             .response
@@ -625,7 +633,7 @@ impl App {
                         metric(
                             ui,
                             format!(
-                                "{} ch · {}",
+                                "{} inputs · {}",
                                 self.capture.channel_count(),
                                 waveform::rate(self.capture.rate)
                             ),
@@ -652,6 +660,14 @@ impl App {
                         self.panel = panel;
                     }
                 }
+                trailing(ui, |ui| {
+                    if ui
+                        .add(Command::icon_only("Hide sidebar", Icon::Close))
+                        .clicked()
+                    {
+                        self.sidebar_open = false;
+                    }
+                });
             });
             ui.add_space(9.0);
             rule(ui);
@@ -669,10 +685,7 @@ impl App {
     }
 
     fn inspect(&mut self, ui: &mut Ui, ctx: &Context) {
-        if ui
-            .add(Command::new("Analysis layout…").appearance(Appearance::Quiet))
-            .clicked()
-        {
+        if ui.add(Command::new("Analysis layout…")).clicked() {
             self.layout_open = true;
         }
         ui.add_space(7.0);
@@ -831,15 +844,7 @@ impl App {
         ui.add_space(9.0);
         heading(ui, "Capture details");
         ui.add_space(4.0);
-        key_value(
-            ui,
-            "Source",
-            if self.capture_source == CaptureSource::Example {
-                "Example"
-            } else {
-                "Digital capture"
-            },
-        );
+        key_value(ui, "Source", self.capture_source.label());
         if self.capture.interrupted() {
             key_value(ui, "Recording", "Interrupted");
         }
@@ -1168,13 +1173,18 @@ impl App {
                 } else {
                     336.0
                 };
-                let side = egui::Rect::from_min_max(
-                    egui::pos2(bounds.right() - side_width, bounds.top()),
-                    bounds.max,
-                );
+                let side = self.sidebar_open.then(|| {
+                    egui::Rect::from_min_max(
+                        egui::pos2(bounds.right() - side_width, bounds.top()),
+                        bounds.max,
+                    )
+                });
                 let left = egui::Rect::from_min_max(
                     bounds.min,
-                    egui::pos2(side.left() - gap, bounds.bottom()),
+                    egui::pos2(
+                        side.map_or(bounds.right(), |side| side.left() - gap),
+                        bounds.bottom(),
+                    ),
                 );
                 let mut waveform = left;
                 let live = self.show_live && self.continuous_progress().is_some();
@@ -1240,7 +1250,9 @@ impl App {
                 if let Some(packets) = packets {
                     child(ui, packets, "packets panel", |ui| self.packets(ui));
                 }
-                child(ui, side, "inspector", |ui| self.side(ui));
+                if let Some(side) = side {
+                    child(ui, side, "inspector", |ui| self.side(ui));
+                }
             });
     }
 
@@ -1368,6 +1380,46 @@ fn key_value(ui: &mut Ui, key: &str, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_context_and_sidebar_recovery_fit_the_minimum_window() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, Some("unused.png".into()), None);
+        let mut draw = |sidebar_open| {
+            app.sidebar_open = sidebar_open;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(900.0, 655.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    app.window_toolbar(ui);
+                    app.workspace(ui);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let shows = |output: &egui::FullOutput, label: &str| {
+            output.shapes.iter().any(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    return text.galley.text() == label
+                        && shape.clip_rect.contains(text.pos)
+                        && shape.clip_rect.contains(text.pos + text.galley.size());
+                }
+                false
+            })
+        };
+        let open = draw(true);
+        assert!(shows(&open, "Example · Bench bring-up"));
+        assert!(shows(&open, "Next capture"));
+        let closed = draw(false);
+        assert!(shows(&closed, "Show sidebar"));
+        assert!(!shows(&closed, "Next capture"));
+    }
 
     #[test]
     fn hover_keeps_controls_and_their_neighbors_in_place() {

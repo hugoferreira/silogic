@@ -7,7 +7,7 @@ use crate::{
 };
 use eframe::egui::{self, DragValue, Margin, RichText, Ui};
 use silogic_controls::{
-    Appearance, Command, Property, heading, metric, rule, segments,
+    Command, Property, heading, metric, rule, segments,
     theme::{ACCENT, ERROR, MUTED, RAISED},
     trailing,
 };
@@ -17,21 +17,13 @@ pub fn setup(ui: &mut Ui, settings: &mut Settings, link: LinkSpeed) {
         heading(ui, "Digital inputs");
         trailing(ui, |ui| {
             if ui
-                .add(
-                    Command::new("Clear")
-                        .appearance(Appearance::Quiet)
-                        .tooltip("Unselect all inputs"),
-                )
+                .add(Command::new("Clear").tooltip("Unselect all inputs"))
                 .clicked()
             {
                 settings.enabled_channels = 0;
             }
             if ui
-                .add(
-                    Command::new("All")
-                        .appearance(Appearance::Quiet)
-                        .tooltip("Select all 16 inputs"),
-                )
+                .add(Command::new("All").tooltip("Select all 16 inputs"))
                 .clicked()
             {
                 settings.enabled_channels = device::ALL_CHANNELS;
@@ -61,7 +53,7 @@ pub fn setup(ui: &mut Ui, settings: &mut Settings, link: LinkSpeed) {
             trailing(ui, |ui| {
                 metric(
                     ui,
-                    format!("{}-ch mode · max {max} MS/s", settings.channel_mode()),
+                    format!("{}-input bank · up to {max} MS/s", settings.channel_mode()),
                 );
             });
         });

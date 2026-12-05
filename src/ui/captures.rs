@@ -47,6 +47,15 @@ pub(super) enum CaptureSource {
     History(usize),
 }
 
+impl CaptureSource {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Example => "Example",
+            Self::File | Self::History(_) => "Capture",
+        }
+    }
+}
+
 pub(super) struct LoadedCapture {
     capture: Arc<Capture>,
     new_entry: Option<Entry>,
@@ -77,7 +86,7 @@ impl App {
             Ok(devices) => {
                 let status = match devices.len() {
                     0 => "No SLogic16U3 found".into(),
-                    1 => "SLogic16U3 connected".into(),
+                    1 => "Ready".into(),
                     count => format!("{count} analyzers found"),
                 };
                 self.devices = devices;
@@ -107,6 +116,7 @@ impl App {
         }
         let Some(device) = self.selected_device().cloned() else {
             self.panel = Panel::Device;
+            self.sidebar_open = true;
             self.scan(ctx);
             return;
         };

@@ -9,7 +9,7 @@ use eframe::egui::{
 #[cfg(test)]
 use silogic_controls::theme;
 use silogic_controls::{
-    Appearance, Command, Icon, SettingsWindow, buttons, rule, settings_window, surface,
+    Appearance, Command, Icon, SettingsWindow, buttons, heading, rule, settings_window, surface,
     theme::{ACCENT, ERROR, MUTED, RAISED, SELECTED, TEXT, WARNING},
     trailing,
 };
@@ -72,6 +72,14 @@ impl App {
             );
         }
 
+        if self.selected_device().is_none() {
+            return (
+                Command::new("Find analyzer")
+                    .icon(Icon::Device)
+                    .appearance(Appearance::Primary),
+                !self.device_busy(),
+            );
+        }
         let has_inputs = self.library.settings.enabled_channels != 0;
         let speed = self.device_link();
         let has_rate = !self.library.settings.sample_rates(speed).is_empty();
@@ -79,7 +87,7 @@ impl App {
             || self.library.settings.trigger_condition().is_ok();
         let start = Command::new("Start capture")
             .icon(Icon::Record)
-            .appearance(Appearance::Context);
+            .appearance(Appearance::Primary);
         let start = if self.device_diagnostics.reading() {
             start.tooltip("Wait for the firmware diagnostics read")
         } else if !has_inputs {
@@ -107,69 +115,75 @@ impl App {
             .unwrap_or("USB 3");
         let show_info_button = device.is_some() && !self.scan_running;
         let (label, tint) = self.connection_status();
-        surface(RAISED, Margin::same(9)).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (mark, _) = ui.allocate_exact_size(vec2(38.0, 38.0), egui::Sense::hover());
-                ui.painter().rect_filled(mark, 8, tint.gamma_multiply(0.22));
-                Icon::Device.paint(ui.painter(), mark.shrink(9.0), tint);
-                ui.add_space(5.0);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("SLogic16U3").strong().size(17.0).color(TEXT));
-                    ui.label(
-                        RichText::new(format!("{link_label} · 16 digital inputs"))
-                            .size(12.0)
-                            .color(MUTED),
-                    );
+        Frame::new()
+            .inner_margin(Margin::symmetric(0, 4))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (mark, _) = ui.allocate_exact_size(vec2(38.0, 38.0), egui::Sense::hover());
+                    ui.painter().rect_filled(mark, 8, tint.gamma_multiply(0.22));
+                    Icon::Device.paint(ui.painter(), mark.shrink(9.0), tint);
+                    ui.add_space(5.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("SLogic16U3").strong().size(17.0).color(TEXT));
+                        ui.label(
+                            RichText::new(format!("{link_label} · 16 digital inputs"))
+                                .size(12.0)
+                                .color(MUTED),
+                        );
+                    });
                 });
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
-                ui.painter().circle_filled(dot.center(), 3.0, tint);
-                ui.label(RichText::new(label).size(12.0).color(tint));
-                trailing(ui, |ui| {
-                    let idle = !self.device_busy();
-                    if ui.add_enabled(idle, Command::new("Scan USB")).clicked() {
-                        self.scan(ctx);
-                    }
-                    if show_info_button {
-                        let info = Command::new("Info")
-                            .tooltip("Show USB information and firmware diagnostics");
-                        let info = if self.device_info_open {
-                            info.selected(true)
-                        } else {
-                            info
-                        };
-                        if ui.add(info).clicked() {
-                            self.device_info_open = !self.device_info_open;
-                            if self.device_info_open && !self.device_diagnostics.reading() {
-                                self.device_diagnostics = DiagnosticsStatus::Unread;
-                            }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 3.0, tint);
+                    ui.label(RichText::new(label).size(12.0).color(tint));
+                    trailing(ui, |ui| {
+                        let idle = !self.device_busy();
+                        if ui.add_enabled(idle, Command::new("Scan USB")).clicked() {
+                            self.scan(ctx);
                         }
-                    }
-                });
-            });
-            if self.devices.len() > 1 {
-                ui.add_space(4.0);
-                ui.add_enabled_ui(!self.device_busy(), |ui| {
-                    ComboBox::from_id_salt("hardware source")
-                        .width(ui.available_width() - 8.0)
-                        .selected_text(self.devices[self.device_index].name())
-                        .show_ui(ui, |ui| {
-                            for (i, device) in self.devices.iter().enumerate() {
-                                if buttons::selectable(ui, i == self.device_index, device.name())
-                                    .clicked()
-                                    && self.device_index != i
-                                {
-                                    self.device_index = i;
+                        if show_info_button {
+                            let info = Command::new("Info")
+                                .tooltip("Show USB information and firmware diagnostics");
+                            let info = if self.device_info_open {
+                                info.selected(true)
+                            } else {
+                                info
+                            };
+                            if ui.add(info).clicked() {
+                                self.device_info_open = !self.device_info_open;
+                                if self.device_info_open && !self.device_diagnostics.reading() {
                                     self.device_diagnostics = DiagnosticsStatus::Unread;
                                 }
                             }
-                        });
+                        }
+                    });
                 });
-            }
-        });
+                if self.devices.len() > 1 {
+                    ui.add_space(4.0);
+                    ui.add_enabled_ui(!self.device_busy(), |ui| {
+                        ComboBox::from_id_salt("hardware source")
+                            .width(ui.available_width() - 8.0)
+                            .selected_text(self.devices[self.device_index].name())
+                            .show_ui(ui, |ui| {
+                                for (i, device) in self.devices.iter().enumerate() {
+                                    if buttons::selectable(
+                                        ui,
+                                        i == self.device_index,
+                                        device.name(),
+                                    )
+                                    .clicked()
+                                        && self.device_index != i
+                                    {
+                                        self.device_index = i;
+                                        self.device_diagnostics = DiagnosticsStatus::Unread;
+                                    }
+                                }
+                            });
+                    });
+                }
+            });
 
         if self.devices.is_empty() && !self.scan_running && !self.error {
             ui.add_space(6.0);
@@ -189,6 +203,8 @@ impl App {
 
         let before = self.library.settings.clone();
         let link = self.device_link();
+        heading(ui, "Next capture");
+        ui.add_space(8.0);
         ui.add_enabled_ui(!self.capture_job.busy(), |ui| {
             acquisition::setup(ui, &mut self.library.settings, link);
         });
@@ -259,9 +275,7 @@ fn device_info_window(
         |ui| {
             ui.add_enabled(
                 can_refresh,
-                Command::new("Refresh")
-                    .appearance(Appearance::Quiet)
-                    .tooltip("Read firmware diagnostics while idle"),
+                Command::new("Refresh").tooltip("Read firmware diagnostics while idle"),
             )
             .clicked()
         },

@@ -10,7 +10,7 @@ pub const HOVER: Color32 = shared::BORDER;
 pub const SELECTED: Color32 = shared::MINT_BG;
 pub const LINE: Color32 = shared::BORDER;
 pub const TEXT: Color32 = shared::TEXT;
-pub const MUTED: Color32 = shared::MUTED;
+pub const MUTED: Color32 = Color32::from_rgb(179, 181, 191);
 pub const ACCENT: Color32 = shared::MINT;
 pub const ON_ACCENT: Color32 = Color32::from_rgb(13, 36, 32);
 pub const ERROR: Color32 = shared::RED;
@@ -58,5 +58,9 @@ pub fn install_dark(ctx: &Context) {
         }
         style.spacing.item_spacing = vec2(6.0, 3.0);
         style.spacing.button_padding = vec2(9.0, 4.0);
+        style.spacing.scroll = egui::style::ScrollStyle {
+            foreground_color: true,
+            ..egui::style::ScrollStyle::solid()
+        };
     });
 }
