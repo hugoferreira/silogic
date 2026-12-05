@@ -94,3 +94,24 @@ A simulated indexed recording was reopened after deleting its original file and 
 Continuous capture shows about a quarter second of recent signals. **Live preview** switches between the recording view and the previous capture. **Freeze preview** holds the displayed waveform while acquisition continues. Shaded bands show activity inside a display bin. The disk writer reuses its existing waveform summaries, publishes at about 10 Hz, and keeps a bounded 512-bin window. The preview mesh is reused between updates.
 
 Replay tests cover short pulses, wraparound, a partial final block, and rendering at a narrow width. When a disk block would take over 50 ms to fill, the acquisition thread publishes a bounded preview from the first USB transfer. Two four-input 5 MS/s hardware smoke tests produced a first preview in 8–21 ms, compared with 231 ms in the previous review. The 16-input 100 MS/s smoke tests reported 11–12 ms. All recordings saved successfully. A 4 GiB synthetic replay maintained a 400 MB/s feed. Live zoom, continuous decoding, and a sustained maximum-rate test on the physical analyzer remain open.
+
+### 8. Decoder framing and incomplete transfers
+
+UART detects breaks and truncated frames and follows back-to-back frames with
+modest transmitter clock drift. I²C decodes acknowledged 10-bit addresses
+through a repeated-start read and identifies incomplete or ambiguous bytes.
+SPI reports partial words in the packet table, waveform, and CSV. The shared
+SPI clock logic requires chip select to stay active across the sampling edge.
+Replay covers indexed block boundaries, all four SPI clock modes, sparse pin
+mappings, and UART inversion, parity, and stop bits. [Decoder sources and replay tests](../silogic-capture/src/decode/)
+
+The built-in example produced byte-identical packet CSV. On an Apple M1 Pro
+with Rust 1.99.0 and the development profile, the median export time for
+250,000 SPI packets went from 68.97 to 68.73 ms. At 500,000 packets it went
+from 171.56 to 169.08 ms. Both cases used 25 samples per build. Across five
+interleaved runs of 240 frames per build, CPU frame p95 while panning the
+decoded capture went from 0.554 to 0.537 ms. Drawing and tessellation made
+989 allocations per frame in both builds.
+
+Run `cargo test --locked -p silogic-capture profile_packet_csv -- --ignored --nocapture`
+and `cargo test --locked --bin silogic profile_screen_drawing -- --ignored --nocapture`.

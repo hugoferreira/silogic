@@ -87,6 +87,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_sampling_edge_that_asserts_chip_select_cannot_trigger() {
+        let setup = WordMatch {
+            data_pin: 1,
+            select_pin: Some(2),
+            mode: 0,
+            bits: 1,
+            lsb_first: false,
+            select_high: false,
+            expected: 1,
+        };
+        let mut matcher = Matcher::new(0, setup);
+        assert!(!matcher.push(4));
+        assert!(!matcher.push(3));
+        assert!(!matcher.push(2));
+        assert!(matcher.push(3));
+    }
+
+    #[test]
     fn matches_lsb_first_words_in_all_clock_modes() {
         for mode in 0..4 {
             let setup = WordMatch {

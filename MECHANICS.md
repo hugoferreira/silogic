@@ -14,6 +14,25 @@ SiLogic uses an original desktop interface. The reference's arm64 launcher deleg
 | I²C byte decoding | 8 data bits followed by one ACK/NACK bit | I²C analyzer `0x16e8`, which initializes an 8-bit builder and handles acknowledgment separately. SiLogic displays start, repeated start, address and direction, data, ACK/NACK and stop. |
 | Digital overview and dense views | Preserve visible activity at subpixel scales | Renderer `stripChartRender/waveform/render.ts` maps view ranges into rendered samples. SiLogic's implementation uses a hierarchy of AND/OR sample summaries so brief transitions are represented per displayed pixel. |
 
+UART looks for an early start edge after the last stop-bit center when the
+line is active at the nominal frame boundary. A continuous active interval of
+at least one configured frame is reported as a break. A capture that ends after
+a confirmed start but before the last stop-bit sample reports a truncated frame.
+[UART timing](https://onlinedocs.microchip.com/oxy/GUID-A9964E93-D46C-42E6-98D2-4ED783ABB2CE-en-US-2/GUID-01CFD686-A5C5-47BC-8B5B-5802C49307B6.html) · [Break behavior](https://onlinedocs.microchip.com/oxy/GUID-3AFF556D-77AD-488F-9A04-CD7AAB8F7DBC-en-US-1/GUID-014F890B-24F1-454F-90D7-8AA73E6A71CD.html)
+
+I²C carries an acknowledged 10-bit address across a matching repeated-start
+read and clears it on STOP or a different address. A START or STOP during
+SCL high consumes its setup rise, so a STOP after eight complete clocks does
+not invent a ninth ACK clock. A captured SDA transition simultaneous with
+an SCL rise is reported as ambiguous, and decoding resumes on the next START.
+[NXP I²C specification, sections 3.1.3–3.1.11](https://www.nxp.com/docs/en/user-guide/UM10204.pdf)
+
+SPI samples only while chip select remains active across the sampling edge.
+This rule also applies to software SPI word triggers. If chip select ends or
+the capture stops partway through a word, the decoder reports the received bit
+count and leaves the MOSI and MISO values blank.
+[SPI timing reference](https://support.microchip.com/s/article/Debugging-SPI-problems-in-PIC32-devices) · [Shared clock logic](silogic-signal/src/spi.rs)
+
 SiLogic groups crowded transitions separately for each channel. A run of four or more marks spaced about two display points apart or closer forms a shaded activity band. Adjacent columns with unresolved changes also form a band. Readable steps and isolated short pulses remain visible, and zooming in reveals individual edges as their spacing increases.
 
 The volume limits here are SiLogic choices. Timer and Trigger captures are bounded to 64 million samples, decoder output to 100,000 packets per decoder, and view history to 100 entries. The generated example is separate from acquired recordings.

@@ -1,4 +1,4 @@
-use super::{Decoder, Event, Protocol, Scope, visit};
+use super::{Decoder, Event, PacketFilter, Protocol, Scope, visit};
 use crate::{capture::Capture, file::read_exact_at};
 use ::csv::Writer;
 use std::{
@@ -45,22 +45,26 @@ pub fn all(
     output: impl Write,
     cancelled: &impl Fn() -> bool,
 ) -> io::Result<()> {
+    if cancelled() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
     let mut output = Writer::from_writer(output);
     output.write_record(HEADER)?;
     let mut fields = Fields::default();
     let active = decoders
         .iter()
         .enumerate()
-        .filter(|(_, decoder)| decoder.active_for(capture.enabled_channels, selection.protocol))
+        .filter(|(_, decoder)| decoder.active_for(capture, selection.protocol))
         .collect::<Vec<_>>();
     let scope = selection
         .range
         .as_ref()
         .map_or(Scope::Full, |range| Scope::Time(range.clone()));
+    let filter = PacketFilter::new(None, &selection.text);
     let scan = |index, decoder, emit: &mut dyn FnMut(Event) -> io::Result<()>| {
         let mut result = Ok(());
         visit(capture, decoder, index, &scope, cancelled, |event| {
-            if event.matches(None, &selection.text) {
+            if filter.matches(&event) {
                 result = emit(event);
             }
             result.is_ok()

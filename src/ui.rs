@@ -215,12 +215,12 @@ impl App {
     }
 
     fn filter_events(&mut self) {
-        let query = self.search.trim().to_lowercase();
+        let filter = decode::PacketFilter::new(self.filter, self.search.trim());
         self.filtered = self
             .events
             .iter()
             .enumerate()
-            .filter_map(|(i, e)| e.matches(self.filter, &query).then_some(i))
+            .filter_map(|(i, e)| filter.matches(e).then_some(i))
             .collect();
     }
 
@@ -1062,8 +1062,7 @@ impl App {
                     });
                 }
                 let mapping = draft.valid(channels);
-                let clock = draft.protocol != Protocol::Uart
-                    || u64::from(draft.baud) * 2 <= self.capture.rate;
+                let clock = draft.supports_rate(self.capture.rate);
                 if !mapping || !clock {
                     ui.label(
                         RichText::new(if !mapping {

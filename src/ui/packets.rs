@@ -58,7 +58,7 @@ impl App {
         let selection = decode::csv::Selection {
             range: self.decode_scope.range().cloned(),
             protocol: self.filter,
-            text: self.search.trim().to_lowercase(),
+            text: self.search.trim().to_owned(),
         };
         let cancel = Arc::new(AtomicBool::new(false));
         self.packet_export = Some(cancel.clone());
@@ -161,7 +161,7 @@ impl App {
                         (!self.search.trim().is_empty() || self.filter.is_some()).then(|| {
                             Scope::Search {
                                 protocol: self.filter,
-                                text: self.search.trim().to_lowercase(),
+                                text: self.search.trim().to_owned(),
                             }
                         }),
                     ),
@@ -286,7 +286,7 @@ impl App {
             && ui.input(|input| input.key_pressed(egui::Key::Enter))
             && !self.decoders.is_empty()
         {
-            let text = self.search.trim().to_lowercase();
+            let text = self.search.trim().to_owned();
             self.decode_scope = if text.is_empty() && self.filter.is_none() {
                 Scope::Full
             } else {
@@ -433,14 +433,16 @@ impl App {
                                 time,
                                 hex(word.mosi),
                                 hex(word.miso),
-                                at.map_or_else(
-                                    || "No CS".into(),
-                                    |sample| {
-                                        waveform::duration(self.nav.time_at(&self.capture, sample))
-                                    },
-                                ),
+                                if event.warning {
+                                    event.detail.clone()
+                                } else if let Some(sample) = at {
+                                    waveform::duration(self.nav.time_at(&self.capture, sample))
+                                } else {
+                                    "No CS".into()
+                                },
                             ];
-                            let colors = [TEXT, tint, tint, MUTED];
+                            let colors =
+                                [TEXT, tint, tint, if event.warning { ERROR } else { MUTED }];
                             let labels = ui.fonts_mut(|fonts| {
                                 let mut colors = colors.into_iter();
                                 values.map(|value| {
@@ -492,6 +494,9 @@ impl App {
                         });
                         paint_packet_cells(ui, labels, colors, spi_only);
                     });
+                    if event.warning {
+                        response.clone().on_hover_text(&event.detail);
+                    }
                     if response.clicked() {
                         pick = Some(index);
                     }
@@ -556,6 +561,42 @@ fn paint_packet_cells(
 mod tests {
     use super::*;
     use crate::{capture::Capture, decode::Event, waveform::Navigation};
+
+    #[test]
+    fn the_spi_table_shows_partial_word_warnings_with_dedicated_columns() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, Some("unused.png".into()), None);
+        app.capture = Arc::new(Capture::new(
+            "Partial SPI".into(),
+            1_000_000,
+            vec!["CLK".into(), "MOSI".into()],
+            vec![0, 3, 2, 3],
+        ));
+        app.filter = Some(Protocol::Spi);
+        app.events = decode::run(&app.capture, &[decode::Decoder::new(Protocol::Spi)]).0;
+        app.filter_events();
+
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(900.0, 172.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.packets(ui),
+        );
+        output.textures_delta.clear();
+        let text = |label| {
+            output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)
+        })
+        };
+        assert!(text("MOSI"));
+        assert!(text("MISO"));
+        assert!(text("2/8 bits · Capture ended"));
+        assert!(!text("0x03"));
+    }
 
     #[test]
     fn spi_words_keep_their_chip_select_group_and_range_when_the_view_pans() {

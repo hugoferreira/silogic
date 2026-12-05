@@ -11,7 +11,7 @@ AND/OR summary hierarchy used for drawing and for skipping regions in search.
 | [src/capture/indexed/space.rs](src/capture/indexed/space.rs) | Disk allocation reporting |
 | [src/capture/timing.rs](src/capture/timing.rs) | Edge, pattern, and pulse search; A–B statistics |
 | [src/capture/vcd.rs](src/capture/vcd.rs) | VCD export with progress and cancellation |
-| [src/decode.rs](src/decode.rs), [src/decode/csv.rs](src/decode/csv.rs) | UART, I²C, and SPI decoders and streaming packet CSV export |
+| [src/decode.rs](src/decode.rs), [src/decode/](src/decode/) | Decoder settings, packet filtering, UART, I²C, SPI, and streaming packet CSV export |
 | [src/file.rs](src/file.rs) | Atomic file replacement and positional reads |
 
 Storage behavior and measurements are described in
@@ -57,5 +57,7 @@ For indexed rendering and continuous replay profiles, see the [desktop guide](..
   [src/capture/indexed/tests.rs](src/capture/indexed/tests.rs).
 - Cover legacy versions, corrupt payloads and indexes, and interrupted
   recordings.
+- Replay decoder changes against literal bus sequences, including malformed
+  timing and scoped reads across indexed blocks. See [UART](src/decode/uart.rs), [I²C](src/decode/i2c.rs), and [SPI](src/decode/spi.rs) tests.
 - For a refactor that must not change bytes, compare fixtures emitted before
   and after.

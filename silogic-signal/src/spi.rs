@@ -30,10 +30,12 @@ impl Clock {
     #[inline]
     pub fn edge(self, previous: u16, current: u16) -> Edge {
         let changed = previous ^ current;
+        let reset = changed & self.select != 0;
         let selected = self.select == 0 || (current & self.select != 0) == self.select_high;
         Edge {
-            reset: changed & self.select != 0,
+            reset,
             sample: selected
+                && !reset
                 && changed & self.clock != 0
                 && (current & self.clock != 0) == self.rising,
         }

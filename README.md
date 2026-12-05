@@ -47,7 +47,7 @@ To decode your recording, click **Add** under **Protocol decoders** in
   between A and B.
 - **Decode traffic.** Inspect UART, I²C, and SPI annotations on the waveform.
   Decode the visible time range or the A–B interval, or search across an entire
-  capture.
+  capture. Incomplete frames and framing warnings also appear in the packet table.
 - **Save and compare runs.** Organize channels with aliases, buses, and
   bookmarks. Save the analysis as a session or compare two captures with
   linked time views.
