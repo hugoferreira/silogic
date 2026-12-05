@@ -129,6 +129,8 @@ This roadmap records the visual audit of the seven screenshots published in `26f
 
 **Acceptance checks.** With a connected analyzer, distinguish the negotiated link, the active bank’s ceiling, and the configured rate. Verify diagnostics in available, unavailable, and read-failure states, including visible refresh feedback. Check consistent product naming and sampling units while preserving exact USB descriptor values where they are shown.
 
+**Implemented.** Device Info labels the negotiated USB speed, identifies the active bank and configured rate, and highlights the applicable ceiling. USB identifiers are expandable and copyable, including the exact product descriptor. The model and sample-rate units are consistent throughout the app. Diagnostics show read progress, last attempt, and separate responses for unavailable temperature, a stalled conversion, and read failure. Verified those states with fixtures and checked the connected analyzer at 5 Gb/s. Its firmware returned no temperature reading.
+
 ## Verify each milestone
 
 Recreate the relevant screenshot states before and after the change. Exercise the workflow in the app at normal and narrow window sizes, including keyboard focus and the transitions the still images cannot show. Use the same capture, sample rates, and display size when comparing render or recording performance. For changes in the acquisition path, verify the saved data and check preview latency and recording throughput against the existing measurements. [Feature milestones](feature-gaps.md#implementation-milestones) · [Performance measurements](dependency-adoption.md)

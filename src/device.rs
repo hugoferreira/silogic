@@ -10,6 +10,7 @@ use std::{
 
 pub use slogic_usb::{CHANNELS as CHANNEL_COUNT, Device, LinkSpeed, Phase, THRESHOLD_VOLTS};
 pub const ALL_CHANNELS: u16 = u16::MAX;
+pub const MODEL_NAME: &str = "SLogic16U3";
 const CAPTURE_TIMEOUT_SECS: u64 = 120;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,7 +346,7 @@ pub fn record(
         .map(|pin| format!("D{pin}"))
         .collect();
     let mut capture = Capture::new(
-        "SLogic16U3".into(),
+        MODEL_NAME.into(),
         config.rate_mhz * 1_000_000,
         names,
         raw.samples,

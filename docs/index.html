@@ -120,7 +120,7 @@
             <h3 id="example-title">Follow a byte in the built-in demo</h3>
             <ol>
               <li>Launch SiLogic. To return to the demo later, choose <strong>History → Open example</strong>.</li>
-              <li>Select the first UART row in <strong>Decoded packets</strong>. The row shows <code>0x52</code>, the byte for <code>R</code>, on <strong>UART TX</strong>.</li>
+              <li>Select the first UART row in the packet table. The row shows <code>0x52</code>, the byte for <code>R</code>, on <strong>UART TX</strong>.</li>
               <li>Scroll to zoom in on the signal. Click a decoder annotation in the waveform to reveal its packet row.</li>
             </ol>
             <a class="text-link" href="#start">Run the demo <span aria-hidden="true">→</span></a>
@@ -134,7 +134,7 @@
             </a>
             <figcaption>
               <h3>Measure the clock between A and B</h3>
-              <p>Place the markers around a burst and use <strong>Find and measure → Measure A–B</strong>. The selected I²C clock interval shows 61.224 kHz and 50% high time. The same view reports edge counts and complete pulse widths.</p>
+              <p>Open <strong>Measure</strong> from the waveform toolbar, place the markers around a burst, and choose <strong>Measure A–B</strong>. The selected I²C clock interval shows 61.224 kHz and 50% high time. The same view reports edge counts and complete pulse widths.</p>
             </figcaption>
           </figure>
           <figure class="workflow-shot">
@@ -143,7 +143,7 @@
             </a>
             <figcaption>
               <h3>Keep the packets that matter</h3>
-              <p>Selecting the <code>0x9F</code> packet highlights its annotation above the SPI traces. Decode the visible time or the A–B interval, or search the entire recording. <strong>Export all matches</strong> streams CSV beyond the table’s display limit.</p>
+              <p>Selecting the <code>0x9F</code> packet highlights its interval on the SPI traces. Use <strong>Scope</strong> to decode the visible time or the A–B interval, or to search the entire recording. <strong>Export CSV → Export all matches</strong> streams results beyond the table’s display limit.</p>
             </figcaption>
           </figure>
         </div>
@@ -157,7 +157,7 @@
           </figure>
           <div class="feature-copy">
             <h3 id="sessions-title">Compare runs on the same time axis</h3>
-            <p>Open a second capture with <strong>File → Compare with capture…</strong> and enable <strong>Link time</strong> to keep pan and zoom aligned across sample rates.</p>
+            <p>Open a second capture with <strong>File → Compare with capture…</strong> and enable <strong>Link pan &amp; zoom</strong> to keep the views aligned across sample rates.</p>
             <p>Rename or reorder channels, group signals into a bus, and add bookmarks. <strong>Save analysis session</strong> packages both recordings with their layouts, markers, view state, and decoder settings in one <code>.slsession</code> file.</p>
           </div>
         </section>
@@ -168,7 +168,7 @@
       <div class="feature-copy">
         <h2 id="hardware-title">Check the analyzer and USB connection</h2>
         <p>The rear-panel diagram lets you select individual digital inputs. SiLogic chooses the 4-, 8-, or 16-input sampling bank that covers the highest selected pin and shows the sample rates available on that connection.</p>
-        <p>Open <strong>Device → Info</strong> for USB identification, negotiated speed, and the sample-rate ceiling for each bank. On supporting firmware, the panel also shows die temperature, power and clock state, and diagnostic readbacks. Use <strong>Refresh</strong> while the analyzer is idle.</p>
+        <p>Open <strong>Device → Info</strong> for USB identification, negotiated speed, and the sample-rate ceiling for each bank. On supporting firmware, the panel also shows die temperature, power and clock state, and diagnostic readbacks. Use <strong>Refresh diagnostics</strong> while the analyzer is idle.</p>
       </div>
       <figure class="workflow-shot hardware-shot">
         <a class="screenshot" href="screenshots/device-info.webp" aria-label="Open the full-resolution device information screenshot">

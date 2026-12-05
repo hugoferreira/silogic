@@ -93,6 +93,7 @@ impl App {
             return;
         }
         self.device_info_open = false;
+        self.device_diagnostics = super::device_panel::DiagnosticsStatus::Unread;
         self.scan_running = true;
         self.report("Scanning USB…", false);
         self.worker(ctx, || Message::Devices(device::scan()));

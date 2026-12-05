@@ -283,7 +283,7 @@ impl App {
                 Message::Decode(..) => {}
                 Message::Devices(result) => self.finish_scan(result),
                 Message::DeviceDiagnostics(result) => {
-                    self.device_diagnostics = device_panel::DiagnosticsStatus::Ready(result);
+                    self.device_diagnostics = device_panel::DiagnosticsStatus::finished(result);
                 }
                 Message::CapturePhase(phase) => self.update_capture_phase(phase),
                 Message::Capture(result) => self.finish_capture(ctx, result),
@@ -670,7 +670,7 @@ impl App {
                             format!(
                                 "{} inputs · {}",
                                 self.capture.channel_count(),
-                                waveform::rate(self.capture.rate)
+                                waveform::sample_rate(self.capture.rate)
                             ),
                         );
                     }
@@ -903,7 +903,7 @@ impl App {
         if self.capture.interrupted() {
             key_value(ui, "Recording", "Interrupted");
         }
-        key_value(ui, "Sample rate", &waveform::rate(self.capture.rate));
+        key_value(ui, "Sample rate", &waveform::sample_rate(self.capture.rate));
         key_value(
             ui,
             "Capture duration",
@@ -939,7 +939,7 @@ impl App {
         for (i, entry) in self.library.history.iter().enumerate().rev() {
             let detail = format!(
                 "{}  ·  {} channels  ·  {} samples",
-                waveform::rate(entry.rate),
+                waveform::sample_rate(entry.rate),
                 entry.channels,
                 waveform::grouped(entry.samples)
             );
