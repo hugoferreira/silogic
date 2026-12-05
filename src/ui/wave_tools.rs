@@ -387,7 +387,7 @@ impl App {
         self.wave_tool_progress(ui);
     }
 
-    fn input_choices(&self) -> Vec<(usize, String)> {
+    pub(super) fn input_choices(&self) -> Vec<(usize, String)> {
         channel_indices(self.capture.enabled_channels)
             .map(|pin| {
                 let name = waveform::input_name(&self.capture, &self.nav.layout, pin);

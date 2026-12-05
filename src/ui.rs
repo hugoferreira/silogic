@@ -991,6 +991,7 @@ impl App {
         };
         let mut open = true;
         let channels = self.capture.enabled_channels;
+        let inputs = self.input_choices();
         let decoder_title = format!(
             "{} {} decoder",
             if index.is_some() { "Edit" } else { "Add" },
@@ -1019,15 +1020,14 @@ impl App {
                         ],
                     };
                     for (index, &(label, optional)) in fields.iter().enumerate() {
-                        let none = optional.then(|| (decode::UNASSIGNED_PIN, "None".to_owned()));
+                        let none = optional.then_some((decode::UNASSIGNED_PIN, "None"));
                         Property::settings(label)
-                            .placeholder("Choose input")
+                            .placeholder("Choose captured input")
                             .choice(
                                 ui,
                                 &mut draft.pins[index],
                                 none.into_iter().chain(
-                                    capture::channel_indices(channels)
-                                        .map(|pin| (pin, format!("D{pin}"))),
+                                    inputs.iter().map(|(pin, label)| (*pin, label.as_str())),
                                 ),
                             );
                     }
@@ -1076,25 +1076,46 @@ impl App {
                 }
                 let mapping = draft.valid(channels);
                 let clock = draft.supports_rate(self.capture.rate);
-                if !mapping || !clock {
-                    ui.label(
-                        RichText::new(if !mapping {
-                            "Select distinct channels for the required inputs."
-                        } else {
-                            "The sample rate must be at least twice the baud rate."
-                        })
-                        .color(ERROR)
-                        .size(12.0),
-                    );
-                }
-                trailing(ui, |ui| {
-                    if buttons::primary_button(ui, mapping && clock, "Apply").clicked() {
-                        Some(true)
-                    } else if ui.add(Command::new("Cancel")).clicked() {
-                        Some(false)
-                    } else {
-                        None
+                let hint = match (draft.protocol, mapping, clock) {
+                    (Protocol::I2c, false, _) if channels.count_ones() < 2 => {
+                        Some(("Capture both SDA and SCL to decode I²C.", ERROR))
                     }
+                    (Protocol::I2c, false, _)
+                        if draft.pins[0] == draft.pins[1]
+                            && capture::channel_enabled(channels, draft.pins[0]) =>
+                    {
+                        Some(("Choose different inputs for SDA and SCL.", ERROR))
+                    }
+                    (Protocol::I2c, false, _) => {
+                        Some(("Choose captured inputs for SDA and SCL.", ERROR))
+                    }
+                    (Protocol::I2c, true, _) => {
+                        Some(("Timing follows SCL. Address format is automatic.", MUTED))
+                    }
+                    (_, false, _) => {
+                        Some(("Select distinct channels for the required inputs.", ERROR))
+                    }
+                    (_, true, false) => Some((
+                        "The sample rate must be at least twice the baud rate.",
+                        ERROR,
+                    )),
+                    _ => None,
+                };
+                if let Some((message, color)) = hint {
+                    ui.label(RichText::new(message).color(color).size(11.5));
+                }
+                rule(ui);
+                ui.horizontal(|ui| {
+                    trailing(ui, |ui| {
+                        if buttons::primary_button(ui, mapping && clock, "Apply").clicked() {
+                            Some(true)
+                        } else if ui.add(Command::new("Cancel")).clicked() {
+                            Some(false)
+                        } else {
+                            None
+                        }
+                    })
+                    .inner
                 })
                 .inner
             },
@@ -1493,6 +1514,62 @@ fn key_value(ui: &mut Ui, key: &str, value: &str) -> egui::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn i2c_decoder_actions_stay_close_to_the_signal_inputs() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, Some("unused.png".into()), None);
+        let i2c = app
+            .decoders
+            .iter()
+            .position(|decoder| decoder.protocol == Protocol::I2c)
+            .unwrap();
+        app.decoder_edit = Some((Some(i2c), app.decoders[i2c].clone()));
+        let render = |app: &mut App| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(900.0, 655.0),
+                    )),
+                    ..Default::default()
+                },
+                |_| app.edit_decoder(&ctx),
+            );
+            output.textures_delta.clear();
+            output.shapes
+        };
+        render(&mut app);
+        let shapes = render(&mut app);
+        let position = |label| {
+            shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text)
+                        if text.galley.text() == label
+                            && shape.clip_rect.contains(text.pos + text.galley.size()) =>
+                    {
+                        Some(text.pos)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing decoder dialog label {label}"))
+        };
+        let gap = position("Apply").y - position("Clock (SCL)").y;
+        assert!(
+            gap < 76.0,
+            "distance from clock input to Apply: {gap:.1} points"
+        );
+        position("D1 · I²C SDA");
+        position("D2 · I²C SCL");
+
+        app.decoder_edit.as_mut().unwrap().1.pins[1] = 1;
+        let shapes = render(&mut app);
+        assert!(shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text)
+                if text.galley.text() == "Choose different inputs for SDA and SCL.")
+        }));
+    }
 
     #[test]
     fn focused_commands_activate_with_enter() {
