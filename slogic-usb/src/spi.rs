@@ -1,7 +1,7 @@
 use crate::Error;
 use silogic_signal::distinct_enabled_channels;
 
-pub use silogic_signal::spi::{Clock, Edge, append_bit};
+pub use silogic_signal::spi::{Clock, Edge, MODES, WORD_BITS, append_bit};
 
 #[derive(Clone, Copy, Debug)]
 pub struct WordMatch {
@@ -20,9 +20,9 @@ impl WordMatch {
         if !distinct_enabled_channels(inputs, pins.into_iter().flatten()) {
             return Err(Error::Invalid("Choose distinct, enabled SPI inputs."));
         }
-        if !(1..=32).contains(&self.bits)
-            || self.mode > 3
-            || (self.bits < 32 && self.expected >= 1 << self.bits)
+        if !WORD_BITS.contains(&self.bits)
+            || !MODES.contains(&self.mode)
+            || (self.bits < *WORD_BITS.end() && self.expected >= 1 << self.bits)
         {
             return Err(Error::Invalid(
                 "Choose a valid SPI mode and a value that fits the word width.",

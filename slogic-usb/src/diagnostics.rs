@@ -8,6 +8,12 @@ const ADC_TEMP: u16 = 0x0048;
 const DEBUG_STATE: u16 = 0x004c;
 const READBACK_REGISTERS: [u16; 3] = [0x0018, 0x001c, 0x0020];
 const TEMP_VALID: u32 = 1 << 16;
+const TEMP_CONVERSION_COUNTER_SHIFT: u32 = 24;
+const TEMP_COUNTS_PER_CELSIUS: f32 = 4.0;
+const STATE_PLL_OFF: u32 = 1;
+const STATE_DDR_OFF: u32 = 1 << 1;
+const STATE_VBUS_PRESENT: u32 = 1 << 2;
+const STATE_KNOWN_BITS: u32 = STATE_PLL_OFF | STATE_DDR_OFF | STATE_VBUS_PRESENT;
 const CONVERSION_INTERVAL: Duration = Duration::from_millis(60);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -46,10 +52,10 @@ pub(super) fn read(
 
     let die_temperature = match (first, last) {
         (Some(first), Some(last)) if last & TEMP_VALID != 0 => {
-            if first >> 24 == last >> 24 {
+            if first >> TEMP_CONVERSION_COUNTER_SHIFT == last >> TEMP_CONVERSION_COUNTER_SHIFT {
                 DieTemperature::NotUpdating
             } else {
-                DieTemperature::Celsius(f32::from(last as i16) / 4.0)
+                DieTemperature::Celsius(f32::from(last as i16) / TEMP_COUNTS_PER_CELSIUS)
             }
         }
         _ => DieTemperature::Unavailable,
@@ -61,13 +67,13 @@ pub(super) fn read(
         .any(|word| word & TEMP_VALID != 0);
     // Old images return zero for every diagnostic address. A valid ADC word or
     // a decoded nonzero state establishes support without using the USB serial.
-    if !valid_adc && !state.is_some_and(|word| (1..=7).contains(&word)) {
+    if !valid_adc && !state.is_some_and(|word| (1..=STATE_KNOWN_BITS).contains(&word)) {
         return Ok(FirmwareDiagnostics::default());
     }
     let state = state.map(|word| FirmwareState {
-        vbus_present: word & 4 != 0,
-        ddr_off: word & 2 != 0,
-        pll_off: word & 1 != 0,
+        vbus_present: word & STATE_VBUS_PRESENT != 0,
+        ddr_off: word & STATE_DDR_OFF != 0,
+        pll_off: word & STATE_PLL_OFF != 0,
     });
     let mut readbacks = READBACK_REGISTERS.map(|address| (address, None));
     for (address, value) in &mut readbacks {

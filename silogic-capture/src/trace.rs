@@ -1,7 +1,13 @@
-use crate::capture::{self, Capture};
+use crate::capture::{self, Capture, MAX_IN_MEMORY_SAMPLES};
 use silogic_signal::{SampleSlice, SampleWidth, Samples};
 use std::{fs::File, io::Read, path::Path, sync::Arc};
 use wellen::{SignalRef, SignalValueRef, simple::Waveform};
+
+const MAX_ANALOG_SAMPLES: usize = 64_000_000;
+const MAX_DIGITAL_INPUTS: usize = 64;
+const INPUTS_PER_BANK: usize = u16::BITS as usize;
+const TRACE_READ_SAMPLES: usize = 4_096;
+const ANALOG_SAMPLE_BYTES: usize = size_of::<f32>();
 
 pub struct Trace {
     pub title: String,
@@ -179,7 +185,7 @@ fn open_sigrok(path: &Path, title: String) -> Result<Option<Trace>, String> {
         .get("total probes")
         .map_or(Ok(0), |value| value.parse::<usize>())
         .map_err(|_| "Invalid Sigrok digital channel count.")?;
-    if channels == 0 && probe_count <= 16 {
+    if channels == 0 && probe_count <= INPUTS_PER_BANK {
         return Ok(None);
     }
     let rate = fields
@@ -189,7 +195,7 @@ fn open_sigrok(path: &Path, title: String) -> Result<Option<Trace>, String> {
     let mut lanes = Vec::new();
     let mut end = 0;
     let digital = match fields.get("capturefile") {
-        Some(prefix) if probe_count > 16 => {
+        Some(prefix) if probe_count > INPUTS_PER_BANK => {
             let width = fields
                 .get("unitsize")
                 .and_then(|value| value.parse::<usize>().ok())
@@ -201,7 +207,8 @@ fn open_sigrok(path: &Path, title: String) -> Result<Option<Trace>, String> {
                 .into_iter()
                 .enumerate()
                 .map(|(bank, samples)| {
-                    let names = (bank * 16..(bank * 16 + 16).min(probe_count))
+                    let first_pin = bank * INPUTS_PER_BANK;
+                    let names = (first_pin..(first_pin + INPUTS_PER_BANK).min(probe_count))
                         .map(|pin| {
                             let name = fields.get(&format!("probe{}", pin + 1));
                             if !has_labels || name.is_some() {
@@ -213,7 +220,7 @@ fn open_sigrok(path: &Path, title: String) -> Result<Option<Trace>, String> {
                                     real: false,
                                     source: Source::Digital {
                                         bank,
-                                        pin: pin % 16,
+                                        pin: pin - first_pin,
                                     },
                                 });
                             }
@@ -254,23 +261,25 @@ fn open_sigrok(path: &Path, title: String) -> Result<Option<Trace>, String> {
         for (_, chunk) in capture::sigrok_chunks(&archive, &format!("analog-1-{index}")) {
             let mut file = archive.by_name(&chunk).map_err(|error| error.to_string())?;
             let len = file.size();
-            if !len.is_multiple_of(4) || len / 4 > (64_000_000 - total_samples) as u64 {
+            if !len.is_multiple_of(ANALOG_SAMPLE_BYTES as u64)
+                || len / ANALOG_SAMPLE_BYTES as u64 > (MAX_ANALOG_SAMPLES - total_samples) as u64
+            {
                 return Err("Invalid or oversized Sigrok analog capture.".into());
             }
-            let count = len as usize / 4;
+            let count = len as usize / ANALOG_SAMPLE_BYTES;
             total_samples += count;
             samples
                 .try_reserve(count)
                 .map_err(|error| error.to_string())?;
-            let mut buffer = [0; 16_384];
+            let mut buffer = [0; TRACE_READ_SAMPLES * ANALOG_SAMPLE_BYTES];
             let mut left = count;
             while left != 0 {
-                let take = left.min(buffer.len() / 4);
-                file.read_exact(&mut buffer[..4 * take])
-                    .map_err(|error| error.to_string())?;
+                let take = left.min(TRACE_READ_SAMPLES);
+                let bytes = &mut buffer[..take * ANALOG_SAMPLE_BYTES];
+                file.read_exact(bytes).map_err(|error| error.to_string())?;
                 samples.extend(
-                    buffer[..4 * take]
-                        .as_chunks::<4>()
+                    bytes
+                        .as_chunks::<ANALOG_SAMPLE_BYTES>()
                         .0
                         .iter()
                         .copied()
@@ -311,38 +320,46 @@ fn wide_banks(
     probes: usize,
     width: usize,
 ) -> Result<Vec<Samples>, String> {
-    if probes > 64 || !(probes.div_ceil(8)..=8).contains(&width) {
+    const MAX_SAMPLE_BYTES: usize = MAX_DIGITAL_INPUTS / u8::BITS as usize;
+    const BANK_SAMPLE_BYTES: usize = size_of::<u16>();
+    if probes > MAX_DIGITAL_INPUTS
+        || !(probes.div_ceil(u8::BITS as usize)..=MAX_SAMPLE_BYTES).contains(&width)
+    {
         return Err(
             "The Sigrok digital trace needs a valid sample width for up to 64 inputs.".into(),
         );
     }
-    let mut banks = vec![Samples::new(SampleWidth::Word); probes.div_ceil(16)];
-    let mut packed = [0; 32_768];
-    let mut bank_bytes = [0; 8192];
+    let mut banks = vec![Samples::new(SampleWidth::Word); probes.div_ceil(INPUTS_PER_BANK)];
+    let mut packed = [0; TRACE_READ_SAMPLES * MAX_SAMPLE_BYTES];
+    let mut bank_bytes = [0; TRACE_READ_SAMPLES * BANK_SAMPLE_BYTES];
     for (_, chunk) in capture::sigrok_chunks(archive, prefix) {
         let mut file = archive.by_name(&chunk).map_err(|error| error.to_string())?;
         let bytes = file.size();
         if !bytes.is_multiple_of(width as u64)
-            || bytes / width as u64 > (64_000_000 - banks[0].len()) as u64
+            || bytes / width as u64 > (MAX_IN_MEMORY_SAMPLES - banks[0].len()) as u64
         {
             return Err("Invalid or oversized Sigrok digital trace.".into());
         }
         let mut left = bytes as usize / width;
         while left != 0 {
-            let take = left.min(bank_bytes.len() / 2);
+            let take = left.min(TRACE_READ_SAMPLES);
             file.read_exact(&mut packed[..take * width])
                 .map_err(|error| error.to_string())?;
             for (bank, samples) in banks.iter_mut().enumerate() {
-                let offset = bank * 2;
+                let offset = bank * BANK_SAMPLE_BYTES;
                 for (sample, word) in packed[..take * width]
                     .chunks_exact(width)
-                    .zip(bank_bytes.as_chunks_mut::<2>().0)
+                    .zip(bank_bytes.as_chunks_mut::<BANK_SAMPLE_BYTES>().0)
                 {
                     word[0] = sample[offset];
                     word[1] = sample.get(offset + 1).copied().unwrap_or(0);
                 }
                 samples.append(
-                    SampleSlice::from_bytes(SampleWidth::Word, &bank_bytes[..take * 2]).unwrap(),
+                    SampleSlice::from_bytes(
+                        SampleWidth::Word,
+                        &bank_bytes[..take * BANK_SAMPLE_BYTES],
+                    )
+                    .unwrap(),
                 );
             }
             left -= take;

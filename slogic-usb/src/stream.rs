@@ -1,9 +1,14 @@
 use crate::{
-    Capture, Condition, Config, Error, SampleSlice, SampleWidth, Samples, Trigger, channel_mode,
+    Capture, Condition, Config, Error, HERTZ_PER_MEGAHERTZ, SampleSlice, SampleWidth, Samples,
+    Trigger, channel_mode,
 };
 
 // The first four bytes after each RUN are a device prefix, not samples.
 const PREFIX_BYTES: usize = 4;
+const TARGET_TRANSFERS_PER_SECOND: usize = 200;
+const MIN_TRANSFER_BYTES: usize = 32 * 1024;
+const MAX_TRANSFER_BYTES: usize = 2 * 1024 * 1024;
+const STREAM_QUEUE_DEPTH: usize = 6;
 
 pub struct SampleDecoder {
     width: SampleWidth,
@@ -64,9 +69,10 @@ pub(crate) fn stream_transfer_plan(
 ) -> (usize, usize) {
     // Keep about 5 ms in each receive buffer, up to 2 MiB per transfer.
     // Six such transfers fit in Linux's default USB buffer budget.
-    let wire_bytes_per_second = rate_mhz as usize * 1_000_000 * bank / 8;
-    let target = (wire_bytes_per_second / 200).clamp(32 * 1024, 2 * 1024 * 1024);
-    (target.next_multiple_of(max_packet), 6)
+    let wire_bytes_per_second = rate_mhz as usize * HERTZ_PER_MEGAHERTZ as usize * bank / 8;
+    let target = (wire_bytes_per_second / TARGET_TRANSFERS_PER_SECOND)
+        .clamp(MIN_TRANSFER_BYTES, MAX_TRANSFER_BYTES);
+    (target.next_multiple_of(max_packet), STREAM_QUEUE_DEPTH)
 }
 
 pub struct Collector {

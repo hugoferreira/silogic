@@ -1,3 +1,8 @@
+use std::ops::RangeInclusive;
+
+pub const MODES: RangeInclusive<u8> = 0..=3;
+pub const WORD_BITS: RangeInclusive<u8> = 1..=u32::BITS as u8;
+
 #[derive(Clone, Copy)]
 pub struct Clock {
     clock: u16,

@@ -1,4 +1,4 @@
-use super::{Capture, channel_indices, vcd};
+use super::{Capture, EXPORT_CHECKPOINT_SAMPLES, channel_indices, vcd};
 use std::io::{self, Seek, Write};
 use std::ops::Range;
 use zip::{ZipWriter, write::SimpleFileOptions};
@@ -124,7 +124,7 @@ fn write_binary(
     mut checkpoint: impl FnMut(usize) -> io::Result<()>,
 ) -> io::Result<()> {
     let unit = unitsize(capture);
-    let mut bytes = Vec::with_capacity(32_768);
+    let mut bytes = Vec::with_capacity(EXPORT_CHECKPOINT_SAMPLES * size_of::<u16>());
     capture.visit_samples(range, |start, samples| {
         checkpoint(start)?;
         bytes.clear();

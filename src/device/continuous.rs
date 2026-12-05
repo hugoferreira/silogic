@@ -3,7 +3,7 @@ use crate::capture::{
     self, Capture,
     indexed::{CHUNK_BYTES, Space, Writer, WriterUsage, chunk_samples},
 };
-use slogic_usb::{Error, InputConfig, SampleSlice, SampleWidth, Samples};
+use slogic_usb::{Error, HERTZ_PER_MEGAHERTZ, InputConfig, SampleSlice, SampleWidth, Samples};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -41,7 +41,7 @@ pub struct Usage {
 impl Progress {
     pub fn new(rate_mhz: u64) -> Self {
         Self {
-            rate: rate_mhz * 1_000_000,
+            rate: rate_mhz * HERTZ_PER_MEGAHERTZ,
             pool_bytes: AtomicUsize::new(0),
             buffered_bytes: AtomicUsize::new(0),
             usb_bytes: AtomicUsize::new(0),

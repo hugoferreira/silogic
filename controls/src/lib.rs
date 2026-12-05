@@ -14,9 +14,15 @@ use egui::{
     Align, Atom, AtomExt, Atoms, Button, Frame, Id, InnerResponse, Layout, Margin, Response,
     RichText, Sense, Stroke, Ui, Widget, WidgetInfo, WidgetType, vec2,
 };
-use theme::{ACCENT, CONTEXT, LINE, MUTED, ON_ACCENT, PANE_RADIUS, SURFACE, TEXT, TOOLBAR};
+use theme::{
+    ACCENT, CONTEXT, CONTROL_RADIUS, LINE, MUTED, ON_ACCENT, PANE_RADIUS, SURFACE, TEXT, TOOLBAR,
+};
 
 const COMMAND_HEIGHT: f32 = 28.0;
+const COMMAND_MIN_WIDTH: f32 = 30.0;
+const COMMAND_ICON_SIZE: f32 = 16.0;
+const TRAILING_ICON_SIZE: f32 = 13.0;
+const TOOLBAR_MARGIN: Margin = Margin::symmetric(10, 5);
 
 #[derive(Clone, Copy, Default)]
 pub enum Appearance {
@@ -51,7 +57,7 @@ impl<'a> Command<'a> {
             appearance: Appearance::Standard,
             selected: None,
             label_width: f32::INFINITY,
-            min_width: 30.0,
+            min_width: COMMAND_MIN_WIDTH,
             tint: None,
             tooltip: None,
         }
@@ -121,7 +127,7 @@ impl Widget for Command<'_> {
         let trailing_id = Id::new("trailing icon");
         let mut atoms = Atoms::default();
         if self.icon.is_some() {
-            atoms.push_right(Atom::custom(icon_id, vec2(16.0, 16.0)));
+            atoms.push_right(Atom::custom(icon_id, egui::Vec2::splat(COMMAND_ICON_SIZE)));
         }
         let text_color = self.tint.unwrap_or_else(|| match self.appearance {
             Appearance::Primary => ON_ACCENT,
@@ -139,13 +145,16 @@ impl Widget for Command<'_> {
             atoms.push_right(text.atom_max_size(vec2(self.label_width, f32::INFINITY)));
         }
         if self.trailing.is_some() {
-            atoms.push_right(Atom::custom(trailing_id, vec2(13.0, 13.0)));
+            atoms.push_right(Atom::custom(
+                trailing_id,
+                egui::Vec2::splat(TRAILING_ICON_SIZE),
+            ));
         }
 
         let mut button = Button::new(atoms)
             .gap(5.0)
             .min_size(vec2(self.min_width, COMMAND_HEIGHT))
-            .corner_radius(6)
+            .corner_radius(CONTROL_RADIUS)
             .truncate();
         button = match self.appearance {
             Appearance::Quiet if self.selected != Some(true) => buttons::quiet_frame(ui, button),
@@ -197,12 +206,10 @@ pub enum Toolbar {
 impl Toolbar {
     pub fn show<R>(self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
         let frame = match self {
-            Self::Window => Frame::new()
-                .fill(TOOLBAR)
-                .inner_margin(Margin::symmetric(10, 5)),
+            Self::Window => Frame::new().fill(TOOLBAR).inner_margin(TOOLBAR_MARGIN),
             Self::Panel => Frame::new()
                 .fill(SURFACE)
-                .inner_margin(Margin::symmetric(10, 5))
+                .inner_margin(TOOLBAR_MARGIN)
                 .corner_radius(egui::CornerRadius {
                     nw: PANE_RADIUS - 1,
                     ne: PANE_RADIUS - 1,

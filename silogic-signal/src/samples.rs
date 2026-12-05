@@ -2,6 +2,9 @@
 
 use std::{collections::TryReserveError, ops::Range};
 
+const NIBBLE_BITS: usize = SampleWidth::Nibble as usize;
+const NIBBLE_MASK: u8 = (1 << NIBBLE_BITS) - 1;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum SampleWidth {
@@ -38,7 +41,9 @@ impl SampleWidth {
 
     fn value(self, bytes: &[u8], sample: usize) -> u16 {
         match self {
-            Self::Nibble => u16::from((bytes[sample / 2] >> (4 * (sample % 2))) & 0x0f),
+            Self::Nibble => {
+                u16::from((bytes[sample / 2] >> (NIBBLE_BITS * (sample % 2))) & NIBBLE_MASK)
+            }
             Self::Byte => u16::from(bytes[sample]),
             Self::Word => u16::from_le_bytes([bytes[sample * 2], bytes[sample * 2 + 1]]),
         }
@@ -71,7 +76,7 @@ impl Samples {
             return None;
         }
         if !width.aligned(len) {
-            bytes[len / 2] &= 0x0f;
+            bytes[len / 2] &= NIBBLE_MASK;
         }
         Some(Self { width, len, bytes })
     }
@@ -134,8 +139,8 @@ impl Samples {
                 for block in pairs.chunks(BLOCK / 2) {
                     let (high, low) = byte_summary(block);
                     let mut summary = (
-                        u16::from((high | (high >> 4)) & 0xf),
-                        u16::from((low & (low >> 4)) & 0xf),
+                        u16::from((high | (high >> NIBBLE_BITS)) & NIBBLE_MASK),
+                        u16::from((low & (low >> NIBBLE_BITS)) & NIBBLE_MASK),
                     );
                     if block.len() < BLOCK / 2
                         && let Some(sample) = odd
@@ -183,7 +188,7 @@ impl Samples {
             self.bytes.extend_from_slice(source.aligned_bytes());
             self.len += source.len;
             if !self.width.aligned(self.len) {
-                self.bytes[self.len / 2] &= 0x0f;
+                self.bytes[self.len / 2] &= NIBBLE_MASK;
             }
         } else if !source.is_empty() {
             self.bytes.extend(source.shifted_nibble_pairs());
@@ -197,9 +202,11 @@ impl Samples {
     fn push(&mut self, sample: u16) {
         match self.width {
             SampleWidth::Nibble if self.len.is_multiple_of(2) => {
-                self.bytes.push(sample as u8 & 0xf)
+                self.bytes.push(sample as u8 & NIBBLE_MASK)
             }
-            SampleWidth::Nibble => self.bytes[self.len / 2] |= (sample as u8 & 0xf) << 4,
+            SampleWidth::Nibble => {
+                self.bytes[self.len / 2] |= (sample as u8 & NIBBLE_MASK) << NIBBLE_BITS
+            }
             SampleWidth::Byte => self.bytes.push(sample as u8),
             SampleWidth::Word => self.bytes.extend_from_slice(&sample.to_le_bytes()),
         }
@@ -234,9 +241,9 @@ impl Samples {
     }
 
     fn set_nibble(&mut self, index: usize, sample: u16) {
-        let shift = 4 * (index % 2);
+        let shift = NIBBLE_BITS * (index % 2);
         let byte = &mut self.bytes[index / 2];
-        *byte = (*byte & !(0xf << shift)) | ((sample as u8 & 0xf) << shift);
+        *byte = (*byte & !(NIBBLE_MASK << shift)) | ((sample as u8 & NIBBLE_MASK) << shift);
     }
 
     /// Rotates by a sample offset in `0..=self.len()`, including odd nibble offsets.
@@ -267,9 +274,9 @@ impl Samples {
 impl From<Vec<u16>> for Samples {
     fn from(words: Vec<u16>) -> Self {
         let mask = words.iter().fold(0, |mask, value| mask | value);
-        let width = if mask <= 0x0f {
+        let width = if mask <= u16::from(NIBBLE_MASK) {
             SampleWidth::Nibble
-        } else if mask <= 0xff {
+        } else if mask <= u16::from(u8::MAX) {
             SampleWidth::Byte
         } else {
             SampleWidth::Word
@@ -352,14 +359,14 @@ impl<'a> SampleSlice<'a> {
         let start = self.start / 2;
         self.bytes[start..=start + self.len / 2]
             .windows(2)
-            .map(|pair| (pair[0] >> 4) | (pair[1] << 4))
+            .map(|pair| (pair[0] >> NIBBLE_BITS) | (pair[1] << NIBBLE_BITS))
     }
 }
 
 fn byte_summary(bytes: &[u8]) -> (u8, u8) {
     bytes
         .iter()
-        .fold((0, 0xff), |(high, low), &byte| (high | byte, low & byte))
+        .fold((0, u8::MAX), |(high, low), &byte| (high | byte, low & byte))
 }
 
 #[cfg(test)]

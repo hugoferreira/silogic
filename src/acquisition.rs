@@ -322,7 +322,7 @@ fn spi_trigger_setup(ui: &mut Ui, settings: &mut Settings) {
         &mut spi.mode,
         [(0, "Mode 0"), (1, "Mode 1"), (2, "Mode 2"), (3, "Mode 3")],
     );
-    Property::settings("Word size").count(ui, &mut spi.bits, 1..=32, " bits");
+    Property::settings("Word size").count(ui, &mut spi.bits, slogic_usb::spi::WORD_BITS, " bits");
     let max = u32::MAX >> (32 - spi.bits.clamp(1, 32));
     let digits = usize::from(spi.bits.div_ceil(4));
     Property::settings("Match value").number(ui, "Hexadecimal SPI word to match", |ui, _| {

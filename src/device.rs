@@ -2,7 +2,7 @@ pub mod continuous;
 
 use crate::capture::{self, Capture};
 use serde::{Deserialize, Serialize};
-use slogic_usb::{Condition, Config};
+use slogic_usb::{Condition, Config, HERTZ_PER_MEGAHERTZ};
 use std::{
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
@@ -68,7 +68,7 @@ impl Trigger {
             Self::Low => Ok(Condition::Low),
             Self::HighPulse | Self::LowPulse => {
                 let width = capture::timing::pulse_bounds(
-                    rate.saturating_mul(1_000_000),
+                    rate.saturating_mul(HERTZ_PER_MEGAHERTZ),
                     pulse.min_ns,
                     pulse.max_ns,
                 )
@@ -349,7 +349,7 @@ pub fn record(
         .collect();
     let mut capture = Capture::new(
         MODEL_NAME.into(),
-        config.rate_mhz * 1_000_000,
+        config.rate_mhz * HERTZ_PER_MEGAHERTZ,
         names,
         raw.samples,
     );

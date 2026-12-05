@@ -20,7 +20,22 @@ const AUX: u16 = 0x000c;
 const PAYLOAD: u16 = 0x0010;
 const CLOCK_DIVIDER: u16 = 0x0014;
 const AUX_READY: u32 = 1 << 16;
+const AUX_LENGTH_MASK: u32 = 0xfe00;
+const AUX_LENGTH_SHIFT: u32 = 9;
+const REGISTER_READ_REQUEST: u8 = 0;
+const REGISTER_WRITE_REQUEST: u8 = 1;
+const REGISTER_BYTES: usize = size_of::<u32>();
 const CONTROL_TIMEOUT: Duration = Duration::from_millis(500);
+const CONTROL_CONFIRM_ATTEMPTS: usize = 3;
+const MAILBOX_ACK_POLLS: usize = 8;
+const CLOCK_CONFIG_ATTEMPTS: usize = 3;
+const CLOCK_BASE_SHIFT: u32 = 16;
+const CLOCK_BASE_MASK: u32 = u32::MAX << CLOCK_BASE_SHIFT;
+const PREFERRED_CLOCK_BASE_MHZ: u32 = 800;
+const MAX_CLOCK_DIVISOR: u64 = 256;
+const THRESHOLD_DAC_STEPS: f64 = 1_024.0;
+const THRESHOLD_DAC_REFERENCE_VOLTS: f64 = 3.33;
+const THRESHOLD_INPUT_VOLTAGE_SCALE: f64 = 2.0;
 
 pub trait RegisterIo {
     fn read(&self, address: u16) -> Result<u32, Error>;
@@ -39,7 +54,7 @@ impl RegisterIo for Interface {
             ControlOut {
                 control_type: ControlType::Vendor,
                 recipient: Recipient::Device,
-                request: 1,
+                request: REGISTER_WRITE_REQUEST,
                 value: address,
                 index: 0,
                 data: &value.to_le_bytes(),
@@ -62,10 +77,10 @@ pub(super) fn read_register(
     let request = ControlIn {
         control_type: ControlType::Vendor,
         recipient: Recipient::Device,
-        request: 0,
+        request: REGISTER_READ_REQUEST,
         value: address,
         index: 0,
-        length: 4,
+        length: REGISTER_BYTES as u16,
     };
     let bytes = control_in(request, CONTROL_TIMEOUT).map_err(|error| Error::RegisterTransfer {
         address,
@@ -96,7 +111,7 @@ fn read_optional(io: &impl RegisterIo, address: u16) -> Result<Option<u32>, Erro
 }
 
 pub fn set_control(io: &impl RegisterIo, value: u32) -> Result<(), Error> {
-    for _ in 0..3 {
+    for _ in 0..CONTROL_CONFIRM_ATTEMPTS {
         io.write(CTRL, value)?;
         if read_optional(io, CTRL)?.is_none_or(|actual| actual as u8 == value as u8) {
             return Ok(());
@@ -166,11 +181,11 @@ impl<'a, T: RegisterIo> Mailbox<'a, T> {
         let selector = command as u8;
         check_cancel(cancel)?;
         io.write(AUX, u32::from(selector))?;
-        for _ in 0..8 {
+        for _ in 0..MAILBOX_ACK_POLLS {
             check_cancel(cancel)?;
             let header = io.read(AUX)?;
             if header & AUX_READY != 0 && header as u8 == selector {
-                let bytes = ((header & 0xffff) >> 9) as usize;
+                let bytes = ((header & AUX_LENGTH_MASK) >> AUX_LENGTH_SHIFT) as usize;
                 let required = match command {
                     Command::Channels | Command::Threshold => 2,
                     Command::Rate => 8,
@@ -193,7 +208,8 @@ impl<'a, T: RegisterIo> Mailbox<'a, T> {
         // Control transfers always move a word. Verify only the declared data bytes.
         // Touch only the register this command needs, even if it claims a longer
         // payload. The following addresses include debug controls on newer images.
-        let mask = u32::MAX >> (8 * (4 - self.bytes.min(4)));
+        let mask =
+            u32::MAX >> (u8::BITS as usize * (REGISTER_BYTES - self.bytes.min(REGISTER_BYTES)));
         self.io.write(PAYLOAD, value)?;
         if self.io.read(PAYLOAD)? & mask != value {
             return Err(Error::Protocol(error));
@@ -213,7 +229,9 @@ pub fn configure(
         "The analyzer did not accept the requested input bank.",
     )?;
     configure_clock(io, config.rate_mhz, cancel)?;
-    let threshold = (f64::from(config.threshold_volts) * 1024.0 / (3.33 * 2.0)).round() as u32;
+    let threshold = (f64::from(config.threshold_volts) * THRESHOLD_DAC_STEPS
+        / (THRESHOLD_DAC_REFERENCE_VOLTS * THRESHOLD_INPUT_VOLTAGE_SCALE))
+        .round() as u32;
     Mailbox::open(io, Command::Threshold, cancel)?.set_value(
         threshold,
         "The analyzer did not accept the requested switching threshold.",
@@ -223,10 +241,10 @@ pub fn configure(
 }
 
 fn configure_clock(io: &impl RegisterIo, rate_mhz: u64, cancel: &AtomicBool) -> Result<(), Error> {
-    for _ in 0..3 {
+    for _ in 0..CLOCK_CONFIG_ATTEMPTS {
         let _clock = Mailbox::open(io, Command::Rate, cancel)?;
         let base = select_clock(io, rate_mhz)?;
-        let divider = (u64::from(base >> 16) / rate_mhz - 1) as u32;
+        let divider = (u64::from(base >> CLOCK_BASE_SHIFT) / rate_mhz - 1) as u32;
         io.write(PAYLOAD, base)?;
         io.write(CLOCK_DIVIDER, divider)?;
 
@@ -244,8 +262,8 @@ fn configure_clock(io: &impl RegisterIo, rate_mhz: u64, cancel: &AtomicBool) -> 
 
 fn select_clock(io: &impl RegisterIo, rate_mhz: u64) -> Result<u32, Error> {
     fn supports(word: u32, rate_mhz: u64) -> bool {
-        let base = u64::from(word >> 16);
-        base > 0 && base.is_multiple_of(rate_mhz) && base / rate_mhz <= 256
+        let base = u64::from(word >> CLOCK_BASE_SHIFT);
+        base > 0 && base.is_multiple_of(rate_mhz) && base / rate_mhz <= MAX_CLOCK_DIVISOR
     }
 
     let first = io.read(PAYLOAD)?;
@@ -255,16 +273,16 @@ fn select_clock(io: &impl RegisterIo, rate_mhz: u64) -> Result<u32, Error> {
             "The analyzer reported an unknown clock slot.",
         ));
     }
-    if first >> 16 == 800 && supports(first, rate_mhz) {
+    if first >> CLOCK_BASE_SHIFT == PREFERRED_CLOCK_BASE_MHZ && supports(first, rate_mhz) {
         return Ok(first);
     }
 
     let next = index ^ 1;
-    io.write(PAYLOAD, (first & 0xffff_0000) | u32::from(next))?;
+    io.write(PAYLOAD, (first & CLOCK_BASE_MASK) | u32::from(next))?;
     let other = io.read(PAYLOAD)?;
     if other as u16 == next
         && supports(other, rate_mhz)
-        && (other >> 16 == 800 || !supports(first, rate_mhz))
+        && (other >> CLOCK_BASE_SHIFT == PREFERRED_CLOCK_BASE_MHZ || !supports(first, rate_mhz))
     {
         return Ok(other);
     }

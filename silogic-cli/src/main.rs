@@ -10,6 +10,8 @@ use std::{
     time::Duration,
 };
 
+const JSON_SCHEMA_VERSION: u32 = 1;
+
 #[derive(Parser)]
 #[command(
     version,
@@ -89,13 +91,13 @@ enum Captures {
         #[arg(long)]
         serial: Option<String>,
         /// Digital pin numbers, separated with commas.
-        #[arg(long, value_delimiter = ',', default_value = "0,1,2,3", value_parser = clap::value_parser!(u8).range(0..=15))]
+        #[arg(long, value_delimiter = ',', default_value = "0,1,2,3", value_parser = clap::value_parser!(u8).range(0..=(slogic_usb::CHANNELS - 1) as i64))]
         inputs: Vec<u8>,
         /// Sample rate in millions of samples per second.
         #[arg(long)]
         rate_mhz: u64,
         /// Number of samples to record per channel.
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=64_000_000))]
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=slogic_usb::MAX_SAMPLES as u64))]
         samples: u64,
         /// USB capture timeout in milliseconds.
         #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(1..))]
@@ -147,7 +149,7 @@ fn main() -> ExitCode {
         Err(message) => {
             eprintln!("{message}");
             if cli.json {
-                let error = json!({"schema_version": 1, "ok": false, "error": "operation_failed", "message": message});
+                let error = json!({"schema_version": JSON_SCHEMA_VERSION, "ok": false, "error": "operation_failed", "message": message});
                 let _ = writeln!(io::stdout().lock(), "{error}");
             }
             ExitCode::FAILURE
@@ -176,7 +178,7 @@ fn run(command: Group) -> Result<(String, Value)> {
             };
             Ok((
                 message,
-                json!({"schema_version": 1, "ok": true, "scan": text}),
+                json!({"schema_version": JSON_SCHEMA_VERSION, "ok": true, "scan": text}),
             ))
         }
         Group::Capture {
@@ -194,7 +196,7 @@ fn run(command: Group) -> Result<(String, Value)> {
                         lanes.len(),
                         trace.label_at(trace.end)
                     ),
-                    json!({"schema_version": 1, "ok": true, "file": input.to_string_lossy(), "end_tick": trace.end, "tick_seconds": trace.tick_seconds, "signals": lanes}),
+                    json!({"schema_version": JSON_SCHEMA_VERSION, "ok": true, "file": input.to_string_lossy(), "end_tick": trace.end, "tick_seconds": trace.tick_seconds, "signals": lanes}),
                 ));
             }
             let capture = capture::open(&input)?;
@@ -265,7 +267,7 @@ fn run(command: Group) -> Result<(String, Value)> {
                 let names = (0..pins).map(|pin| format!("D{pin}")).collect();
                 let mut capture = Capture::new(
                     analyzer.name(),
-                    rate_mhz * 1_000_000,
+                    rate_mhz * slogic_usb::HERTZ_PER_MEGAHERTZ,
                     names,
                     acquired.samples,
                 );
@@ -320,7 +322,7 @@ fn run(command: Group) -> Result<(String, Value)> {
             })?;
             Ok((
                 format!("Wrote {}", destination.output.display()),
-                json!({"schema_version": 1, "ok": true, "file": destination.output.to_string_lossy(), "requested_samples": samples}),
+                json!({"schema_version": JSON_SCHEMA_VERSION, "ok": true, "file": destination.output.to_string_lossy(), "requested_samples": samples}),
             ))
         }
     }
@@ -328,7 +330,7 @@ fn run(command: Group) -> Result<(String, Value)> {
 
 fn capture_result(capture: &Capture, path: &Path) -> Value {
     json!({
-        "schema_version": 1, "ok": true, "file": path.to_string_lossy(),
+        "schema_version": JSON_SCHEMA_VERSION, "ok": true, "file": path.to_string_lossy(),
         "sample_rate_hz": capture.rate, "samples": capture.len(),
         "inputs": capture::channel_indices(capture.enabled_channels).collect::<Vec<_>>(),
         "trigger_sample": capture.trigger_sample, "interrupted": capture.interrupted(),
@@ -352,7 +354,7 @@ fn list_devices() -> Result<(String, Value)> {
     }).collect();
     Ok((
         message,
-        json!({"schema_version": 1, "ok": true, "devices": entries}),
+        json!({"schema_version": JSON_SCHEMA_VERSION, "ok": true, "devices": entries}),
     ))
 }
 

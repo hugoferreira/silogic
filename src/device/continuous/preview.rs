@@ -4,6 +4,8 @@ use std::collections::VecDeque;
 
 const BINS: usize = 512;
 const TAIL_SAMPLES: usize = 8192;
+const STARTUP_WINDOW_SAMPLES: usize = 16_384;
+const STARTUP_BIN_SAMPLES: usize = 64;
 
 #[derive(Clone, Copy)]
 pub struct Bin {
@@ -38,11 +40,11 @@ fn sample_tail(samples: SampleSlice<'_>) -> Samples {
 }
 
 pub(super) fn startup(rate: u64, inputs: u16, samples: SampleSlice<'_>) -> Preview {
-    let end = samples.len().min(16_384);
+    let end = samples.len().min(STARTUP_WINDOW_SAMPLES);
     let bins = (0..end)
-        .step_by(64)
+        .step_by(STARTUP_BIN_SAMPLES)
         .map(|start| {
-            let stop = (start + 64).min(end);
+            let stop = (start + STARTUP_BIN_SAMPLES).min(end);
             let (ever_high, always_high) = samples
                 .slice(start..stop)
                 .iter()

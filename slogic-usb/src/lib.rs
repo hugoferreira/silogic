@@ -34,9 +34,16 @@ const DATA_IN: u8 = 0x82;
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 const DATA_TIMEOUT: Duration = Duration::from_secs(1);
 const DRAIN_TIMEOUT: Duration = Duration::from_millis(50);
+const DRAIN_READ_BYTES: usize = 64 * 1024;
+const DRAIN_READ_LIMIT: usize = 32;
 const CANCEL_TIMEOUT: Duration = Duration::from_millis(500);
+const CAPTURE_START_ATTEMPTS: usize = 2;
+const USB3_PAYLOAD_LIMIT_MBPS: u64 = 3_200;
+const WINDOWS_PAYLOAD_LIMIT_MBPS: u64 = 1_600;
+const USB2_PAYLOAD_LIMIT_MBPS: u64 = 320;
 pub const MAX_SAMPLES: usize = 64_000_000;
 pub const CHANNELS: usize = 16;
+pub const HERTZ_PER_MEGAHERTZ: u64 = 1_000_000;
 pub const THRESHOLD_VOLTS: std::ops::RangeInclusive<f32> = 0.0..=6.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -89,10 +96,14 @@ pub fn sample_rates(inputs: u16, link: LinkSpeed) -> &'static [u64] {
         return &[];
     }
     // Cap the USB payload rate in Mbit/s for the host and negotiated link.
-    let host_limit = if cfg!(windows) { 1600 } else { 3200 };
+    let host_limit = if cfg!(windows) {
+        WINDOWS_PAYLOAD_LIMIT_MBPS
+    } else {
+        USB3_PAYLOAD_LIMIT_MBPS
+    };
     let link_limit = match link {
         LinkSpeed::Usb3 | LinkSpeed::Unknown => host_limit,
-        LinkSpeed::Usb2 => 320,
+        LinkSpeed::Usb2 => USB2_PAYLOAD_LIMIT_MBPS,
         LinkSpeed::FullOrLow => 0,
     };
     &RATES_MHZ[..RATES_MHZ.partition_point(|&rate| rate <= host_limit.min(link_limit) / bank)]
@@ -200,7 +211,7 @@ impl Device {
         let mut collector = Collector::new(config)?;
         let (size, depth) = transfer_plan(bank, config, endpoint.max_packet_size());
 
-        for attempt in 0..2 {
+        for attempt in 1..=CAPTURE_START_ATTEMPTS {
             check_cancel(cancel)?;
             prepare_stream(&interface, &mut endpoint, inputs, cancel, size, depth)?;
             let result = set_control(&interface, RUN).and_then(|()| {
@@ -225,7 +236,7 @@ impl Device {
                     protocol::check_capture(&interface)?;
                     return Ok(collector.finish());
                 }
-                Err(Error::NoData) if attempt == 0 => {}
+                Err(Error::NoData) if attempt < CAPTURE_START_ATTEMPTS => {}
                 Err(error) => return Err(error),
             }
         }
@@ -249,7 +260,7 @@ impl Device {
         let (interface, mut endpoint) = self.connect(config)?;
         let bank = channel_mode(config.inputs);
         let (size, depth) = stream_transfer_plan(bank, config.rate_mhz, endpoint.max_packet_size());
-        for attempt in 0..2 {
+        for attempt in 1..=CAPTURE_START_ATTEMPTS {
             let queued = prepare_stream(&interface, &mut endpoint, config, stop, size, depth)?;
             let mut spare = endpoint.allocate(size);
             buffer_bytes.store(queued + spare.capacity(), Ordering::Relaxed);
@@ -278,7 +289,7 @@ impl Device {
                     phase(Phase::Finishing);
                     return protocol::check_capture(&interface);
                 }
-                Err(Error::NoData) if attempt == 0 => {}
+                Err(Error::NoData) if attempt < CAPTURE_START_ATTEMPTS => {}
                 result => return result,
             }
         }
@@ -556,9 +567,9 @@ fn prepare(
     let _ = endpoint.clear_halt().wait();
 
     // Remove any buffered samples left by a previous process or cancelled run.
-    let drain_size = (64 * 1024usize).next_multiple_of(endpoint.max_packet_size());
+    let drain_size = DRAIN_READ_BYTES.next_multiple_of(endpoint.max_packet_size());
     let mut buffer = endpoint.allocate(drain_size);
-    for _ in 0..32 {
+    for _ in 0..DRAIN_READ_LIMIT {
         check_cancel(cancel)?;
         endpoint.submit(buffer);
         let completed = match endpoint.wait_next_complete(DRAIN_TIMEOUT) {

@@ -17,6 +17,8 @@ use winit::{
 
 const MAX_REFRESH_HZ: u64 = 120;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000u64.div_ceil(MAX_REFRESH_HZ));
+#[cfg(target_os = "macos")]
+const DISPLAY_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 pub fn run(mut options: NativeOptions, create: AppCreator<'_>) -> eframe::Result {
     let mut builder = EventLoop::<UserEvent>::with_user_event();
@@ -135,7 +137,7 @@ impl PacedApp<'_> {
             .as_mut()
             .is_some_and(display::DisplayClock::request);
         if !self.display_requested {
-            self.display_retry_after = Some(now + Duration::from_secs(1));
+            self.display_retry_after = Some(now + DISPLAY_RETRY_INTERVAL);
         }
         self.display_requested
     }
@@ -256,7 +258,7 @@ impl ApplicationHandler<UserEvent> for PacedApp<'_> {
             } else {
                 clock.stop();
                 if std::mem::take(&mut self.display_requested) {
-                    self.display_retry_after = Some(now + Duration::from_secs(1));
+                    self.display_retry_after = Some(now + DISPLAY_RETRY_INTERVAL);
                     self.redraw(event_loop);
                 }
             }

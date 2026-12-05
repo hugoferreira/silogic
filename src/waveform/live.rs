@@ -1,5 +1,6 @@
 use super::{
-    BORDER, CHANNEL_LABELS, GRAPH, MUTED, StrokeBatch, channel_color, duration, input_name,
+    BORDER, CHANNEL_LABELS, GRAPH, MUTED, SCROLL_ZOOM_PER_POINT, StrokeBatch, channel_color,
+    duration, input_name,
 };
 use crate::{
     capture::{Capture, channel_enabled, channel_indices},
@@ -8,6 +9,9 @@ use crate::{
 };
 use eframe::egui::{self, Align2, FontId, Mesh, Rect, Stroke, Ui, pos2};
 use std::sync::{Arc, Weak};
+
+const LATEST_SAMPLE_SPAN: f64 = 1_024.0;
+const MAX_EXACT_SAMPLE_SPAN: usize = 2_048;
 
 #[derive(Default)]
 pub struct LiveDrawing {
@@ -23,7 +27,7 @@ impl LiveDrawing {
     }
 
     pub fn latest(&mut self) {
-        self.view = Some((0.0, 1024.0));
+        self.view = Some((0.0, LATEST_SAMPLE_SPAN));
     }
 
     pub fn draw(
@@ -70,7 +74,7 @@ impl LiveDrawing {
             let anchor = f64::from((position.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
             let zoom = ui.input(|input| {
                 f64::from(input.zoom_delta())
-                    * (f64::from(input.smooth_scroll_delta.y) * 0.003).exp()
+                    * (f64::from(input.smooth_scroll_delta.y) * SCROLL_ZOOM_PER_POINT).exp()
             });
             if zoom != 1.0 {
                 let next_span = (span / zoom).clamp(1.0, total as f64);
@@ -239,7 +243,7 @@ fn trace(
 }
 
 fn exact_samples(tail: usize, total: usize, first: usize, end: usize) -> bool {
-    total - first <= tail && end - first <= 2048
+    total - first <= tail && end - first <= MAX_EXACT_SAMPLE_SPAN
 }
 
 fn trace_levels(

@@ -23,6 +23,7 @@ const WHEEL_DELTA: f64 = 120.0;
 const WHEEL_BASE: f64 = 2.0;
 const PHYSICAL_WHEEL_SCALE: f64 = 0.5;
 const FINE_WHEEL_SCALE: f64 = 0.1;
+pub(crate) const SCROLL_ZOOM_PER_POINT: f64 = 0.003;
 const VIEW_HISTORY_CAPACITY: usize = 100;
 const CROWDED_EDGE_GAP: f32 = 2.0;
 const CROWDED_EDGE_COUNT: usize = 4;

@@ -20,6 +20,7 @@ pub const CONTEXT: Color32 = Color32::from_rgb(39, 39, 44);
 pub const FOOTER: Color32 = Color32::from_rgb(34, 34, 38);
 pub const PANE_RADIUS: u8 = 12;
 pub const PANE_GAP: i8 = 8;
+pub(crate) const CONTROL_RADIUS: u8 = 6;
 
 pub fn install_dark(ctx: &Context) {
     logicraft_ui::configure(ctx);
@@ -54,7 +55,7 @@ pub fn install_dark(ctx: &Context) {
             widget.bg_fill = fill;
             widget.bg_stroke = Stroke::new(1.0, border);
             widget.fg_stroke.color = TEXT;
-            widget.corner_radius = egui::CornerRadius::same(6);
+            widget.corner_radius = egui::CornerRadius::same(CONTROL_RADIUS);
         }
         style.spacing.item_spacing = vec2(6.0, 3.0);
         style.spacing.button_padding = vec2(9.0, 4.0);

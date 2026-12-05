@@ -18,8 +18,10 @@ use zerocopy::{
     byteorder::little_endian::{U16, U32, U64},
 };
 
-const MAX_IN_MEMORY_SAMPLES: usize = 64_000_000;
+pub(crate) const MAX_IN_MEMORY_SAMPLES: usize = 64_000_000;
 const NATIVE_SAMPLE_RATES: RangeInclusive<u64> = 1..=800_000_000;
+const EXPORT_CHECKPOINT_SAMPLES: usize = 16_384;
+const MAX_SIGROK_METADATA_BYTES: u64 = 128 * 1024;
 const BLOCK: usize = 32;
 const LEGACY_MAGIC: [u8; 8] = *b"SILOGIC1";
 const MASKED_MAGIC: [u8; 8] = *b"SILOGIC2";
@@ -212,7 +214,7 @@ impl Capture {
             let mut first = range.start.saturating_sub(base);
             let end = (range.end - base).min(samples.len());
             checkpoint(base + first)?;
-            let mut next_checkpoint = first.saturating_add(16_384);
+            let mut next_checkpoint = first.saturating_add(EXPORT_CHECKPOINT_SAMPLES);
             let mask = self.enabled_channels;
             while first < end {
                 let sample = match previous {
@@ -228,7 +230,7 @@ impl Capture {
                 let value = samples.value(sample) & mask;
                 if sample >= next_checkpoint {
                     checkpoint(base + sample)?;
-                    next_checkpoint = sample.saturating_add(16_384);
+                    next_checkpoint = sample.saturating_add(EXPORT_CHECKPOINT_SAMPLES);
                 }
                 visit(base + sample, value)?;
                 previous = Some(value);
@@ -251,10 +253,10 @@ impl Capture {
         let mut block = |base, samples: &Samples, _: &Summaries<BLOCK>| {
             let first = range.start.saturating_sub(base);
             let end = (range.end - base).min(samples.len());
-            for start in (first..end).step_by(16_384) {
+            for start in (first..end).step_by(EXPORT_CHECKPOINT_SAMPLES) {
                 visit(
                     base + start,
-                    samples.slice(start..(start + 16_384).min(end)),
+                    samples.slice(start..(start + EXPORT_CHECKPOINT_SAMPLES).min(end)),
                 )?;
             }
             Ok(())
@@ -722,7 +724,7 @@ pub(crate) fn sigrok_fields(
     archive
         .by_name("metadata")
         .map_err(|e| e.to_string())?
-        .take(128 * 1024)
+        .take(MAX_SIGROK_METADATA_BYTES)
         .read_to_string(&mut metadata)
         .map_err(|e| e.to_string())?;
     let mut fields = std::collections::HashMap::new();

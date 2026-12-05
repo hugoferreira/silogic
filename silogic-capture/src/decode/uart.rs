@@ -90,7 +90,9 @@ pub(super) fn visit(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &i
                 (true, true) => "Framing and parity errors".into(),
                 (true, false) => "Framing error".into(),
                 (false, true) => "Parity error".into(),
-                _ if (32..=126).contains(&value) => format!("Data · '{}'", value as u8 as char),
+                _ if (u16::from(b' ')..=u16::from(b'~')).contains(&value) => {
+                    format!("Data · '{}'", value as u8 as char)
+                }
                 _ => "Data".into(),
             };
             (

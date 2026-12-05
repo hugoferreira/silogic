@@ -2,6 +2,9 @@ use super::{Decoder, Emit};
 use crate::capture::Capture;
 
 const DATA_BITS: u8 = 8;
+const TEN_BIT_HEADER_MASK: u8 = 0b1111_1000;
+const TEN_BIT_HEADER: u8 = 0b1111_0000;
+const TEN_BIT_HIGH_ADDRESS_MASK: u8 = 0b0000_0110;
 
 enum AddressPhase {
     Header,
@@ -50,8 +53,8 @@ impl Transfer {
                 let read = raw & 1 != 0;
                 direction = if read { " · Read" } else { " · Write" };
                 let previous = self.ten_bit_address.take();
-                if raw & 0xF8 == 0xF0 {
-                    let upper = u16::from(raw & 6) << 7;
+                if raw & TEN_BIT_HEADER_MASK == TEN_BIT_HEADER {
+                    let upper = u16::from(raw & TEN_BIT_HIGH_ADDRESS_MASK) << (DATA_BITS - 1);
                     if !read {
                         if !high {
                             self.phase = AddressPhase::LowByte(upper);

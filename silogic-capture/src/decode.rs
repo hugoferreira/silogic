@@ -5,7 +5,10 @@ mod uart;
 
 use crate::capture::{Capture, channel_enabled};
 use serde::{Deserialize, Serialize};
-use silogic_signal::distinct_enabled_channels;
+use silogic_signal::{
+    distinct_enabled_channels,
+    spi::{MODES, WORD_BITS},
+};
 use std::{borrow::Cow, iter, ops::Range};
 
 const RESULT_LIMIT: usize = 100_000;
@@ -121,8 +124,8 @@ impl Decoder {
             Protocol::Spi => {
                 let pins = self.pins.into_iter().filter(|&pin| pin != UNASSIGNED_PIN);
                 (available(self.pins[1]) || available(self.pins[2]))
-                    && (1..=32).contains(&self.bits)
-                    && self.spi_mode <= 3
+                    && WORD_BITS.contains(&self.bits)
+                    && MODES.contains(&self.spi_mode)
                     && distinct_enabled_channels(channels, pins)
             }
         }

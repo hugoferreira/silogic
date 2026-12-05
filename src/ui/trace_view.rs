@@ -1,6 +1,9 @@
+use crate::waveform::SCROLL_ZOOM_PER_POINT;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use silogic_capture::trace::{Trace, Value};
 use silogic_controls::theme::{ACCENT, LINE, MUTED, SURFACE, TEXT, WARNING};
+
+const MAX_ANALOG_PLOT_COLUMNS: f32 = 4_096.0;
 
 pub(super) enum Action {
     Back,
@@ -102,7 +105,8 @@ impl TraceView {
                             .on_hover_text(format!("{} · {value}", self.trace.label_at(tick)));
                         let zoom = ui.input_mut(|input| {
                             let scroll = std::mem::take(&mut input.smooth_scroll_delta.y);
-                            f64::from(input.zoom_delta()) * (f64::from(scroll) * 0.003).exp()
+                            f64::from(input.zoom_delta())
+                                * (f64::from(scroll) * SCROLL_ZOOM_PER_POINT).exp()
                         });
                         if zoom != 1.0 {
                             self.span = (span / zoom).clamp(1.0, self.trace.end as f64);
@@ -223,7 +227,7 @@ fn digital(painter: &egui::Painter, trace: &Trace, lane: usize, plot: Rect, firs
 }
 
 fn analog(painter: &egui::Painter, trace: &Trace, lane: usize, plot: Rect, first: f64, span: f64) {
-    let columns = plot.width().ceil().clamp(2.0, 4096.0) as u32;
+    let columns = plot.width().ceil().clamp(2.0, MAX_ANALOG_PLOT_COLUMNS) as u32;
     let values: Vec<_> = (0..=columns)
         .map(|column| {
             let tick = first + span * f64::from(column) / f64::from(columns);

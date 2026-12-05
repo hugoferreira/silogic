@@ -1,5 +1,8 @@
 use std::{fs::File, io};
 
+#[cfg(unix)]
+const STAT_BLOCK_BYTES: u64 = 512;
+
 #[derive(Clone, Copy)]
 pub struct Space {
     pub file_bytes: u64,
@@ -21,7 +24,7 @@ impl Space {
         #[cfg(unix)]
         let allocated_bytes = {
             use std::os::unix::fs::MetadataExt;
-            Some(metadata.blocks().saturating_mul(512))
+            Some(metadata.blocks().saturating_mul(STAT_BLOCK_BYTES))
         };
         #[cfg(windows)]
         let allocated_bytes = allocated_bytes(file);
