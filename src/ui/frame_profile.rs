@@ -66,22 +66,37 @@ fn profile_screen_drawing() {
     app.screenshot = None;
     let mut frame = eframe::Frame::_new_kittest();
     let mut time = 0.0;
-    let mut draw = |app: &mut App, index: usize| {
+    let mut draw = |app: &mut App, index: usize, packets_only: bool| {
         time += 1.0 / 120.0;
+        let height = if packets_only { 320.0 } else { 816.0 };
         let mut input = RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1352.0, 816.0))),
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1352.0, height))),
             time: Some(time),
             predicted_dt: 1.0 / 120.0,
             events: vec![PointerMoved(pos2(250.0 + (index % 160) as f32, 290.0))],
             ..Default::default()
         };
+        if packets_only {
+            input.events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -40.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
         input
             .viewports
             .get_mut(&ViewportId::ROOT)
             .unwrap()
             .native_pixels_per_point = Some(2.0);
         let started = Instant::now();
-        let mut output = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+        let mut output = ctx.run_ui(input, |ui| {
+            if packets_only {
+                app.packets(ui);
+            } else {
+                app.ui(ui, &mut frame);
+            }
+        });
         let layout_time = started.elapsed();
         let layout_allocations = ALLOCATIONS.get().unwrap_or_default();
         output.textures_delta.clear();
@@ -94,7 +109,7 @@ fn profile_screen_drawing() {
         )
     };
     type PrepareFrame = Box<dyn FnMut(&mut App, usize)>;
-    let mut profile = |name, app: &mut App, mut prepare: PrepareFrame| {
+    let mut profile = |name, app: &mut App, packets_only, mut prepare: PrepareFrame| {
         const FRAMES: usize = 240;
         let mut layout = Vec::with_capacity(FRAMES);
         let mut tess = Vec::with_capacity(FRAMES);
@@ -106,7 +121,7 @@ fn profile_screen_drawing() {
             if index >= 40 {
                 ALLOCATIONS.set(Some(Allocations::default()));
             }
-            let (laid_out, tessellated, layout_allocation) = draw(app, index);
+            let (laid_out, tessellated, layout_allocation) = draw(app, index, packets_only);
             if let Some(frame) = ALLOCATIONS.take() {
                 layout.push(laid_out);
                 tess.push(tessellated);
@@ -132,10 +147,16 @@ fn profile_screen_drawing() {
         );
     };
 
-    profile("stationary decoded capture", &mut app, Box::new(|_, _| {}));
+    profile(
+        "stationary decoded capture",
+        &mut app,
+        false,
+        Box::new(|_, _| {}),
+    );
     profile(
         "panning decoded capture",
         &mut app,
+        false,
         Box::new(|app, index| {
             app.nav.view = waveform::View {
                 first: (index % 160) as f64 * 100.0,
@@ -165,11 +186,30 @@ fn profile_screen_drawing() {
     profile(
         "panning dense 16-channel capture",
         &mut app,
+        false,
         Box::new(|app, index| {
             app.nav.view = waveform::View {
                 first: (index % 160) as f64 * 997.0,
                 span: 123_000.0,
             };
         }),
+    );
+    app.events = (0..100_000)
+        .map(|index| Event {
+            start: index * 4,
+            end: index * 4 + 1,
+            decoder: 0,
+            protocol: Protocol::Spi,
+            value: format!("0x{:02X}", index % 256),
+            detail: "MOSI · MISO 0x00".into(),
+            warning: false,
+        })
+        .collect();
+    app.filter_events();
+    profile(
+        "scrolling 100,000 packet rows",
+        &mut app,
+        true,
+        Box::new(|_, _| {}),
     );
 }

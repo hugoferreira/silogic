@@ -44,3 +44,25 @@ CSV. Plain values and details may now appear without quotes. The merge still
 buffers one encoded row at a time and stages the final export atomically.
 
 Run `cargo test --locked --bin silogic profile_packet_csv -- --ignored --nocapture`.
+
+## Virtual packet table
+
+`egui_extras` owns fixed headers, row virtualization, selection highlighting,
+and scrolling to a filtered row. Each packet is one interactive cell with four
+independently clipped text columns. Four interactive cells per row raised
+scrolling allocations from 348 to 832 per frame in the first implementation.
+The final table reuses repeated labels within a frame and clips text only
+when it reaches a column boundary.
+
+| Workload | Previous p95 | Table p95 | Allocations per frame, previous → table |
+| --- | ---: | ---: | ---: |
+| Stationary decoded capture | 0.478 ms | 0.478 ms | 998 → 993 |
+| Panning decoded capture | 0.516 ms | 0.531 ms | 944 → 939 |
+| Panning dense 16-channel capture | 0.386 ms | 0.402 ms | 787 → 804 |
+| Scrolling 100,000 packet rows | 0.347 ms | 0.347 ms | 348 → 360 |
+
+These medians use five interleaved runs of each build. Scrolling allocated
+226.9 → 237.0 KiB per frame. Panning times varied across runs and the measured
+median increases were 15–16 µs. The focused UI test jumps to a far-away
+filtered packet, checks that the header stays fixed, clicks the row, and
+checks the waveform view.

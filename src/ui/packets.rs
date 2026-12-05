@@ -3,12 +3,11 @@ use crate::{
     decode::{self, Protocol, Scope},
     library, waveform,
 };
-use eframe::egui::{
-    self, Context, FontId, Frame, Margin, RichText, ScrollArea, Stroke, TextEdit, Ui, vec2,
-};
+use eframe::egui::{self, Context, FontId, Frame, Margin, RichText, TextEdit, Ui, vec2};
+use egui_extras::{Column, TableBuilder};
 use silogic_controls::{
     Appearance, Command, Icon, analysis_toolbar, segments, surface,
-    theme::{ACCENT, ERROR, HOVER, LINE, MUTED, PANE_GAP, RAISED, SELECTED, SURFACE, TEXT},
+    theme::{ACCENT, ERROR, LINE, MUTED, PANE_GAP, RAISED, SURFACE, TEXT},
 };
 use std::{
     io::BufWriter,
@@ -255,110 +254,237 @@ impl App {
                         },
                     );
                 });
-            let widths = [0.21, 0.16, 0.16, 0.47];
-            let columns = ui.available_width() - 28.0;
-            let place = |rect: egui::Rect, col: usize| {
-                egui::pos2(
-                    rect.left() + 14.0 + widths[..col].iter().sum::<f32>() * columns,
-                    rect.center().y,
-                )
-            };
-            let (header, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 23.0), egui::Sense::hover());
-            ui.painter().rect_filled(header, 0, RAISED);
-            for (i, label) in ["Time", "Protocol", "Value", "Details"]
-                .into_iter()
-                .enumerate()
-            {
-                ui.painter().text(
-                    place(header, i),
-                    egui::Align2::LEFT_CENTER,
-                    label,
-                    FontId::proportional(11.5),
-                    MUTED,
-                );
-            }
-            if self.filtered.is_empty() {
-                let message = if self.decoding {
-                    "Decoding capture…"
-                } else if self.decoders.is_empty() {
-                    "Add a protocol decoder to see packets."
-                } else if self.events.is_empty() {
-                    "No packets found. Check the channel mapping and decoder settings."
-                } else {
-                    "No matching packets."
-                };
-                Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
-                    ui.label(RichText::new(message).color(MUTED));
+            self.packet_table(ui);
+        });
+    }
+
+    fn packet_table(&mut self, ui: &mut Ui) {
+        const ROW_HEIGHT: f32 = 23.0;
+        let empty = self.filtered.is_empty();
+        let mut pick = None;
+        let height = ui.available_height() - ROW_HEIGHT - ui.spacing().item_spacing.y;
+        let mut table = TableBuilder::new(ui)
+            .id_salt("packets")
+            .column(Column::remainder())
+            .max_scroll_height((height - f32::from(PANE_GAP)).max(0.0))
+            .min_scrolled_height(0.0)
+            .auto_shrink([false, empty])
+            .animate_scrolling(false)
+            .striped(false)
+            .sense(egui::Sense::click());
+
+        if std::mem::take(&mut self.nav.reveal_packet)
+            && let Some(row) = self
+                .selected
+                .and_then(|s| self.filtered.binary_search(&s).ok())
+        {
+            table = table.scroll_to_row(row, Some(egui::Align::Center));
+        }
+        table
+            .header(ROW_HEIGHT, |mut row| {
+                row.col(|ui| {
+                    ui.painter().rect_filled(ui.max_rect(), 0, RAISED);
+                    let labels = ui.fonts_mut(|fonts| {
+                        ["Time", "Protocol", "Value", "Details"].map(|label| {
+                            fonts.layout(
+                                label.into(),
+                                FontId::proportional(11.5),
+                                MUTED,
+                                f32::INFINITY,
+                            )
+                        })
+                    });
+                    paint_packet_cells(ui, labels, [MUTED; 4]);
                 });
-            } else {
-                let mut pick = None;
-                let mut scroll = ScrollArea::vertical()
-                    .id_salt("packets")
-                    .max_height((ui.available_height() - f32::from(PANE_GAP)).max(0.0))
-                    .auto_shrink([false, false]);
-                if let Some(row) = self
-                    .selected
-                    .and_then(|s| self.filtered.binary_search(&s).ok())
-                    && self.nav.reveal_packet
-                {
-                    scroll = scroll.vertical_scroll_offset((row as f32 * 25.0 - 45.0).max(0.0));
-                    self.nav.reveal_packet = false;
-                }
-                scroll.show_rows(ui, 23.0, self.filtered.len(), |ui, rows| {
-                    for row in rows {
-                        let event_idx = self.filtered[row];
-                        let e = &self.events[event_idx];
-                        let (rect, response) = ui.allocate_exact_size(
-                            vec2(ui.available_width(), 23.0),
-                            egui::Sense::click(),
+            })
+            .body(|body| {
+                // Adjacent rows often share protocol and detail text. Galleys
+                // are reused only within this frame, while their atlas is live.
+                let mut previous = [None, None, None];
+                body.rows(ROW_HEIGHT, self.filtered.len(), |mut row| {
+                    let index = self.filtered[row.index()];
+                    let event = &self.events[index];
+                    row.set_selected(self.selected == Some(index));
+                    let (_, response) = row.col(|ui| {
+                        let rect = ui.max_rect();
+                        if !ui.is_rect_visible(rect) {
+                            return;
+                        }
+                        ui.painter().hline(
+                            rect.x_range(),
+                            rect.bottom(),
+                            egui::Stroke::new(1.0, LINE),
                         );
-                        let color = if self.selected == Some(event_idx) {
-                            SELECTED
-                        } else if response.hovered() {
-                            HOVER
-                        } else {
-                            SURFACE
-                        };
-                        ui.painter().rect_filled(rect, 0, color);
-                        ui.painter()
-                            .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, LINE));
-                        let time = waveform::duration(e.start as f64 / self.capture.rate as f64);
-                        let labels = [&time, e.protocol.name(), &e.value, &e.detail];
-                        for (i, label) in labels.into_iter().enumerate() {
-                            let color = if e.warning && i == 3 {
-                                ERROR
-                            } else if i == 1 {
-                                protocol_color(e.protocol)
-                            } else if i == 3 {
-                                MUTED
-                            } else {
-                                TEXT
-                            };
-                            let font = if i == 0 || i == 2 {
-                                FontId::monospace(11.5)
-                            } else {
-                                FontId::proportional(12.0)
-                            };
-                            ui.painter().text(
-                                place(rect, i),
-                                egui::Align2::LEFT_CENTER,
-                                label,
-                                font,
-                                color,
-                            );
-                        }
-                        if response.clicked() {
-                            pick = Some(event_idx);
-                        }
+                        let time =
+                            waveform::duration(event.start as f64 / self.capture.rate as f64);
+                        let colors = [
+                            TEXT,
+                            protocol_color(event.protocol),
+                            TEXT,
+                            if event.warning { ERROR } else { MUTED },
+                        ];
+                        let labels = ui.fonts_mut(|fonts| {
+                            let time =
+                                fonts.layout(time, FontId::monospace(11.5), TEXT, f32::INFINITY);
+                            let text = [event.protocol.name(), &event.value, &event.detail];
+                            let sizes = [
+                                FontId::proportional(12.0),
+                                FontId::monospace(11.5),
+                                FontId::proportional(12.0),
+                            ];
+                            let [protocol, value, detail] = std::array::from_fn(|column| {
+                                let key = (text[column], colors[column + 1]);
+                                let saved: &mut Option<(_, Arc<egui::Galley>)> =
+                                    &mut previous[column];
+                                if let Some((old, galley)) = saved
+                                    && *old == key
+                                {
+                                    return galley.clone();
+                                }
+                                let galley = fonts.layout(
+                                    key.0.to_owned(),
+                                    sizes[column].clone(),
+                                    key.1,
+                                    f32::INFINITY,
+                                );
+                                *saved = Some((key, galley.clone()));
+                                galley
+                            });
+                            [time, protocol, value, detail]
+                        });
+                        paint_packet_cells(ui, labels, colors);
+                    });
+                    if response.clicked() {
+                        pick = Some(index);
                     }
                 });
-                if let Some(index) = pick {
-                    let e = &self.events[index];
-                    self.selected = Some(index);
-                    self.nav.focus(e.start, e.end);
+            });
+        if empty {
+            let message = if self.decoding {
+                "Decoding capture…"
+            } else if self.decoders.is_empty() {
+                "Add a protocol decoder to see packets."
+            } else if self.events.is_empty() {
+                "No packets found. Check the channel mapping and decoder settings."
+            } else {
+                "No matching packets."
+            };
+            Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
+                ui.label(RichText::new(message).color(MUTED));
+            });
+        }
+        if let Some(index) = pick {
+            let event = &self.events[index];
+            self.selected = Some(index);
+            self.nav.focus(event.start, event.end);
+        }
+    }
+}
+
+// Paint four independent text columns in one table cell to keep one UI and hit
+// target per virtual row.
+fn paint_packet_cells(ui: &Ui, labels: [Arc<egui::Galley>; 4], colors: [egui::Color32; 4]) {
+    let rect = ui.max_rect();
+    let painter = ui.painter();
+    let width = (rect.width() - 28.0).max(0.0);
+    let positions = [0.0, 0.21, 0.37, 0.53, 1.0].map(|x| rect.left() + 14.0 + x * width);
+    for (index, (galley, color)) in labels.into_iter().zip(colors).enumerate() {
+        let left = positions[index];
+        let position = egui::Align2::LEFT_CENTER
+            .anchor_size(egui::pos2(left, rect.center().y), galley.size())
+            .min;
+        if galley.mesh_bounds.max.x + left <= positions[index + 1]
+            && galley.size().y <= rect.height()
+        {
+            painter.galley(position, galley, color);
+        } else {
+            let clip = egui::Rect::from_x_y_ranges(left..=positions[index + 1], rect.y_range());
+            painter.with_clip_rect(clip).galley(position, galley, color);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{capture::Capture, decode::Event, waveform::Navigation};
+
+    #[test]
+    fn packet_table_reveals_and_selects_a_filtered_row_far_from_the_start() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, Some("unused.png".into()), None);
+        app.capture = Arc::new(Capture::new(
+            "Packets".into(),
+            1_000_000,
+            vec!["D0".into()],
+            vec![0; 30_000],
+        ));
+        app.nav = Navigation::new(app.capture.len());
+        app.nav.view.span = 20.0;
+        app.events = (0..10_000)
+            .map(|index| Event {
+                start: index * 3,
+                end: index * 3 + 1,
+                decoder: 0,
+                protocol: Protocol::Spi,
+                value: format!("Packet {index}"),
+                detail: String::new(),
+                warning: false,
+            })
+            .collect();
+        app.filtered = (0..app.events.len()).step_by(2).collect();
+
+        let draw = |app: &mut App, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(500.0, 140.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.packet_table(ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let text = |out: egui::FullOutput, value: &str| {
+            out.shapes.into_iter().find_map(|item| {
+                if let egui::Shape::Text(shape) = item.shape
+                    && shape.galley.text() == value
+                    && item.clip_rect.contains(shape.pos)
+                {
+                    return Some(shape.pos + shape.galley.size() / 2.0);
                 }
-            }
-        });
+                None
+            })
+        };
+        let header = text(draw(&mut app, vec![]), "Time").unwrap();
+
+        let index = 9_998;
+        app.selected = Some(index);
+        app.nav.reveal_packet = true;
+        draw(&mut app, vec![]);
+        assert!(!app.nav.reveal_packet);
+        assert_eq!(text(draw(&mut app, vec![]), "Time"), Some(header));
+        let pos = text(draw(&mut app, vec![]), "Packet 9998").unwrap();
+
+        app.selected = None;
+        draw(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            draw(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        assert_eq!(app.selected, Some(index));
+        let view = app.nav.view;
+        assert!((view.first..view.first + view.span).contains(&(app.events[index].start as f64)));
     }
 }
