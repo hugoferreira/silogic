@@ -82,6 +82,8 @@ This roadmap records the visual audit of the seven screenshots published in `26f
 
 **Acceptance checks.** Measure the example’s I²C clock between A and B. Confirm that the measured signal, endpoints, elapsed interval, and meaning of the clock and pulse statistics are explicit. Test edge, pattern, and pulse search separately, including an all-Any pattern and navigation after a match. Keep the corresponding waveform trace readable when a range or result is active.
 
+**Implemented.** Find and Measure have separate docked panels and independent results. Find shows explicit input states and explains why an all-Any pattern cannot run. Measure names the input, lists the endpoints and elapsed time, and distinguishes average period and frequency from complete pulse widths. The ruler carries A and B, and only the measured row is shaded between them. A native render at 900 × 655 and a regression test reproduced the example’s 326.667 µs duration, 50.00% high time, and 61.224 kHz average frequency, including after a separate search result arrived.
+
 ## 6. Make packet scope, selection, and export visible
 
 [SPI packets](screenshots/spi-packets.webp) · [Bench bring-up overview](silogic.png)

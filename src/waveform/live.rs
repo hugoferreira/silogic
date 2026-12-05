@@ -1,4 +1,6 @@
-use super::{BORDER, CHANNEL_LABELS, GRAPH, MUTED, StrokeBatch, channel_color, duration};
+use super::{
+    BORDER, CHANNEL_LABELS, GRAPH, MUTED, StrokeBatch, channel_color, duration, input_name,
+};
 use crate::{
     capture::{Capture, channel_enabled, channel_indices},
     device::continuous::Preview,
@@ -83,11 +85,7 @@ impl LiveDrawing {
             if let Some((capture, layout)) = labels
                 && channel_enabled(capture.enabled_channels, pin)
             {
-                let name = if layout.aliases[pin].is_empty() {
-                    &capture.names[pin]
-                } else {
-                    &layout.aliases[pin]
-                };
+                let name = input_name(capture, layout, pin);
                 if name != CHANNEL_LABELS[pin] {
                     let left = bounds.left() + 49.0;
                     painter

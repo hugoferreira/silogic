@@ -350,23 +350,23 @@ pub(crate) fn input_pattern(
     ui.horizontal_wrapped(|ui| {
         for pin in channel_indices(inputs) {
             let bit = 1 << pin;
-            let state = match (*mask & bit != 0, *value & bit != 0) {
-                (false, _) => "×",
-                (true, false) => "0",
-                (true, true) => "1",
+            let (state, next) = match (*mask & bit != 0, *value & bit != 0) {
+                (false, _) => ("Any", "Click to require Low"),
+                (true, false) => ("Low", "Click to require High"),
+                (true, true) => ("High", "Click to allow either level"),
             };
             if ui
                 .add_enabled(
                     enabled,
                     Command::new(&format!("D{pin} {state}"))
-                        .selected(state != "×")
-                        .tooltip("Cycle between Any, Low, and High"),
+                        .selected(state != "Any")
+                        .tooltip(next),
                 )
                 .clicked()
             {
                 match state {
-                    "×" => *mask |= bit,
-                    "0" => *value |= bit,
+                    "Any" => *mask |= bit,
+                    "Low" => *value |= bit,
                     _ => {
                         *mask &= !bit;
                         *value &= !bit;

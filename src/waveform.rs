@@ -59,6 +59,15 @@ pub fn channel_color(pin: usize) -> Color32 {
     PALETTE[pin % PALETTE.len()]
 }
 
+pub fn input_name<'a>(capture: &'a Capture, layout: &'a Layout, pin: usize) -> &'a str {
+    let alias = &layout.aliases[pin];
+    if alias.is_empty() {
+        &capture.names[pin]
+    } else {
+        alias
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct View {
     pub first: f64,
@@ -85,6 +94,7 @@ pub struct Navigation {
     row_offset: f32,
     drawing: TraceDrawing,
     pub measuring: bool,
+    pub measurement_pin: Option<usize>,
     pub a: Option<usize>,
     pub b: Option<usize>,
     pub zero_at_trigger: bool,
@@ -109,6 +119,7 @@ impl Navigation {
             row_offset: 0.0,
             drawing: TraceDrawing::default(),
             measuring: false,
+            measurement_pin: None,
             a: None,
             b: None,
             zero_at_trigger: false,
@@ -396,7 +407,7 @@ pub fn draw(
             overview_response.dragged().then_some(now),
         );
     }
-    let ruler = Rect::from_min_size(plot.min, vec2(plot.width(), 25.0));
+    let ruler = Rect::from_min_size(plot.min, vec2(plot.width(), 36.0));
     let trace = Rect::from_min_max(pos2(plot.left(), ruler.bottom()), plot.max);
     let response = ui.interact(trace, ui.id().with("trace"), Sense::click_and_drag());
     let hover_pos = response.hover_pos();
@@ -552,6 +563,11 @@ pub fn draw(
         pos2(plot.right(), trace.bottom()),
     );
     let rows = painter.with_clip_rect(rows_rect);
+    let measurement = nav.measurement_pin.and_then(|pin| {
+        pins[..pin_count]
+            .iter()
+            .position(|&p| usize::from(p) == pin)
+    });
     for row in 0..row_count {
         let y = channel_top + row as f32 * row_height - nav.row_offset;
         if y + row_height < channel_top || y > trace.bottom() {
@@ -563,6 +579,24 @@ pub fn draw(
                 0,
                 ROW_ALT,
             );
+        }
+        if measurement == Some(row) {
+            rows.rect_filled(
+                Rect::from_min_max(pos2(rows_rect.left(), y), pos2(plot.left(), y + row_height)),
+                0,
+                CURSOR.gamma_multiply(0.12),
+            );
+            if let (Some(a), Some(b)) = (nav.a, nav.b) {
+                let left = to_x(a.min(b) as f64).max(plot.left());
+                let right = to_x(a.max(b) as f64).min(plot.right());
+                if right > left {
+                    rows.rect_filled(
+                        Rect::from_min_max(pos2(left, y), pos2(right, y + row_height)),
+                        0,
+                        CURSOR.gamma_multiply(0.10),
+                    );
+                }
+            }
         }
         line(
             &rows,
@@ -600,7 +634,7 @@ pub fn draw(
         let label_x = (x + 4.0).min(ruler.right() - label.size().x - 4.0);
         if label_x >= next_label_x {
             next_label_x = label_x + label.size().x + 8.0;
-            let y = ruler.center().y - 1.0 - label.size().y / 2.0;
+            let y = ruler.top() + 3.0;
             grid.galley(pos2(label_x, y), label, MUTED);
         }
     }
@@ -629,12 +663,7 @@ pub fn draw(
     ));
     for (row, &pin) in pins[..pin_count].iter().enumerate() {
         let channel = usize::from(pin);
-        let alias = &nav.layout.aliases[channel];
-        let name = if alias.is_empty() {
-            &capture.names[channel]
-        } else {
-            alias
-        };
+        let name = input_name(capture, &nav.layout, channel);
         let y = channel_top + row as f32 * row_height - nav.row_offset;
         if y + row_height < channel_top || y > trace.bottom() {
             continue;
@@ -654,7 +683,7 @@ pub fn draw(
             let display = if name.chars().count() > 12 {
                 std::borrow::Cow::Owned(format!("{}…", name.chars().take(11).collect::<String>()))
             } else {
-                std::borrow::Cow::Borrowed(name.as_str())
+                std::borrow::Cow::Borrowed(name)
             };
             labels.text(
                 pos2(outer.left() + 52.0, middle),
@@ -856,21 +885,31 @@ pub fn draw(
     if let (Some(a), Some(b)) = (nav.a, nav.b) {
         let (x0, x1) = (to_x(a.min(b) as f64), to_x(a.max(b) as f64));
         grid.rect_filled(
-            Rect::from_min_max(pos2(x0, ruler.bottom()), pos2(x1, trace.bottom())),
+            Rect::from_min_max(pos2(x0, ruler.bottom() - 3.0), pos2(x1, ruler.bottom())),
             0,
-            CURSOR.gamma_multiply(0.10),
+            CURSOR.gamma_multiply(0.72),
         );
     }
     for (value, name) in [(nav.a, "A"), (nav.b, "B")] {
-        if let Some(sample) = value {
+        if let Some(sample) = value
+            && (nav.view.first..=nav.view.first + nav.view.span).contains(&(sample as f64))
+        {
             let x = to_x(sample as f64);
-            grid.vline(x, ruler.top()..=trace.bottom(), Stroke::new(1.3, CURSOR));
+            let badge_x = (x + if name == "A" { -10.0 } else { 10.0 })
+                .clamp(plot.left() + 8.0, plot.right() - 8.0);
+            let badge = Rect::from_center_size(pos2(badge_x, ruler.top() + 23.0), vec2(15.0, 14.0));
+            grid.vline(
+                x,
+                badge.center().y..=trace.bottom(),
+                Stroke::new(1.3, CURSOR),
+            );
+            grid.rect_filled(badge, 3, CURSOR);
             grid.text(
-                pos2(x + 4.0, ruler.bottom() + 9.0),
-                Align2::LEFT_CENTER,
+                badge.center(),
+                Align2::CENTER_CENTER,
                 name,
                 FontId::monospace(11.0),
-                CURSOR,
+                GRAPH,
             );
         }
     }

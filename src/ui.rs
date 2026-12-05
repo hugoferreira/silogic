@@ -44,6 +44,8 @@ enum Panel {
     Inspect,
     History,
     Device,
+    Measure,
+    Find,
 }
 enum Message {
     Capture(Result<LoadedCapture, CaptureError>),
@@ -603,22 +605,31 @@ impl App {
                         Command::new("Measure")
                             .icon(Icon::Ruler)
                             .appearance(Appearance::Quiet)
-                            .selected(self.nav.measuring)
-                            .tooltip("Click two points to set timing markers"),
+                            .selected(self.sidebar_open && self.panel == Panel::Measure)
+                            .tooltip("Open A–B measurements and place timing markers"),
                     )
                     .clicked()
                 {
-                    self.nav.measuring = !self.nav.measuring;
+                    if self.sidebar_open && self.panel == Panel::Measure {
+                        self.nav.measuring = !self.nav.measuring;
+                    } else {
+                        self.panel = Panel::Measure;
+                        self.sidebar_open = true;
+                        self.nav.measuring = self.nav.marker_range().is_none();
+                    }
                 }
                 if ui
                     .add(
                         Command::new("Find")
                             .icon(Icon::Search)
-                            .tooltip("Open signal search and measurements"),
+                            .selected(self.sidebar_open && self.panel == Panel::Find)
+                            .tooltip("Find an edge, input pattern, or pulse"),
                     )
                     .clicked()
                 {
-                    self.wave_tools.open = !self.wave_tools.open;
+                    self.panel = Panel::Find;
+                    self.sidebar_open = true;
+                    self.nav.measuring = false;
                 }
                 trailing(ui, |ui| {
                     let packet_tooltip = if self.packet_list {
@@ -693,7 +704,10 @@ impl App {
                         },
                     ),
                 ] {
-                    if tabs::sidebar_tab(ui, label, self.panel == panel).clicked() {
+                    let selected = self.panel == panel
+                        || panel == Panel::Inspect
+                            && matches!(self.panel, Panel::Measure | Panel::Find);
+                    if tabs::sidebar_tab(ui, label, selected).clicked() {
                         self.panel = panel;
                     }
                 }
@@ -723,6 +737,8 @@ impl App {
                             self.recording_panel(ui)
                         }
                         Panel::Device => self.device_panel(ui, &ctx),
+                        Panel::Measure => self.measurement_panel(ui, &ctx),
+                        Panel::Find => self.search_panel(ui, &ctx),
                     }
                 });
         });
@@ -1117,6 +1133,10 @@ impl App {
             }
             if input.key_pressed(Key::M) {
                 self.nav.measuring = !self.nav.measuring;
+                if self.nav.measuring {
+                    self.panel = Panel::Measure;
+                    self.sidebar_open = true;
+                }
             }
             if input.key_pressed(Key::J)
                 && let Some(sample) = self.capture.trigger_sample
@@ -1263,6 +1283,8 @@ impl App {
                         self.live_drawing.draw(ui, canvas, preview.as_ref(), labels);
                         return;
                     }
+                    self.nav.measurement_pin = (self.sidebar_open && self.panel == Panel::Measure)
+                        .then(|| self.measurement_pin());
                     if let Some(index) = waveform::draw(
                         ui,
                         canvas,
@@ -1358,7 +1380,6 @@ impl eframe::App for App {
         window::resize_edges(ui);
         self.show_device_info(&ctx);
         self.edit_decoder(&ctx);
-        self.show_wave_tools(&ctx);
         self.show_analysis_layout(&ctx);
         self.screenshot(&ctx);
     }

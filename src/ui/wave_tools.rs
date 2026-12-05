@@ -1,4 +1,4 @@
-use super::{App, Message};
+use super::{App, Message, key_value};
 use crate::{
     capture::{
         channel_indices,
@@ -6,9 +6,10 @@ use crate::{
     },
     waveform,
 };
-use eframe::egui::{self, Context, RichText, Ui, vec2};
+use eframe::egui::{Context, RichText, Ui};
 use silogic_controls::{
-    Command, Icon, Property, SettingsWindow, heading, settings_group, settings_window, theme::MUTED,
+    Command, Icon, Property, heading, rule, segments,
+    theme::{ERROR, MUTED},
 };
 use std::{
     ops::Range,
@@ -20,15 +21,17 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct Tools {
-    pub(super) open: bool,
-    pin: Option<usize>,
+    search_mode: SearchMode,
+    search_pin: Option<usize>,
+    measure_pin: Option<usize>,
     mask: u16,
     value: u16,
     pulse_high: bool,
     pulse_min_ns: u64,
     pulse_max_ns: u64,
     pending: Option<Arc<AtomicBool>>,
-    result: Option<Outcome>,
+    search_result: Option<Option<Range<usize>>>,
+    measurement: Option<Measurement>,
 }
 
 impl Tools {
@@ -42,6 +45,20 @@ impl Tools {
             cancel.store(true, Ordering::Relaxed);
         }
     }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SearchMode {
+    #[default]
+    Edge,
+    Pattern,
+    Pulse,
+}
+
+struct Measurement {
+    pin: usize,
+    range: Range<usize>,
+    stats: Stats,
 }
 
 enum Query {
@@ -66,7 +83,7 @@ enum Query {
 
 enum Outcome {
     Found(Option<Range<usize>>),
-    Measured(usize, Range<usize>, Stats),
+    Measured(Measurement),
     Empty,
 }
 
@@ -76,191 +93,260 @@ pub(super) struct Completed {
 }
 
 impl App {
-    pub(super) fn show_wave_tools(&mut self, ctx: &Context) {
+    pub(super) fn measurement_pin(&self) -> usize {
+        self.wave_tools
+            .measure_pin
+            .unwrap_or(self.capture.enabled_channels.trailing_zeros() as usize)
+    }
+
+    pub(super) fn measurement_panel(&mut self, ui: &mut Ui, ctx: &Context) {
+        heading(ui, "A–B measurement");
+        let mut pin = self.measurement_pin();
+        if Property::settings("Input").choice(ui, &mut pin, self.input_choices()) {
+            self.wave_tools.measure_pin = Some(pin);
+        }
+        if ui
+            .add(
+                Command::new("Place markers")
+                    .icon(Icon::Ruler)
+                    .selected(self.nav.measuring),
+            )
+            .clicked()
+        {
+            self.nav.measuring = !self.nav.measuring;
+        }
+        if self.nav.measuring {
+            ui.label(
+                RichText::new("Click two points on the waveform to set A and B.").color(MUTED),
+            );
+        }
+        for (name, sample) in [("Marker A", self.nav.a), ("Marker B", self.nav.b)] {
+            let value =
+                sample.map(|sample| waveform::duration(self.nav.time_at(&self.capture, sample)));
+            key_value(ui, name, value.as_deref().unwrap_or("Unset"));
+        }
+        let range = self.nav.marker_range();
+        if let Some(range) = &range {
+            key_value(ui, "A–B duration", &time(range.len(), self.capture.rate));
+        }
+        let busy = self.wave_tools.pending.is_some();
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(!busy && range.is_some(), Command::new("Measure A–B"))
+                .clicked()
+                && let Some(range) = range.clone()
+            {
+                self.start_wave_tool(ctx, Query::Measure { pin, range });
+            }
+            if self.nav.a.is_some() && ui.add(Command::new("Clear markers")).clicked() {
+                self.nav.a = None;
+                self.nav.b = None;
+                self.wave_tools.measurement = None;
+            }
+        });
+        if let Some(result) = &self.wave_tools.measurement
+            && result.pin == pin
+            && self.nav.marker_range().as_ref() == Some(&result.range)
+        {
+            ui.add_space(8.0);
+            rule(ui);
+            ui.add_space(6.0);
+            summary(ui, self.capture.rate, &result.stats);
+        }
+        self.wave_tool_progress(ui);
+    }
+
+    pub(super) fn search_panel(&mut self, ui: &mut Ui, ctx: &Context) {
+        heading(ui, "Find signals");
+        let choices = self.input_choices();
         let tools = &mut self.wave_tools;
-        if !tools.open {
-            return;
-        }
-        let channels = self.capture.enabled_channels;
-        let (mut open, mut query) = (true, None);
-        let mut pin = tools
-            .pin
-            .unwrap_or_else(|| channels.trailing_zeros() as usize);
         let busy = tools.pending.is_some();
-        let capture = &self.capture;
-        settings_window(
-            ctx,
-            SettingsWindow {
-                id: egui::Id::new("wave tools"),
-                title: "Find and measure",
-                default_pos: ctx.content_rect().right_top() + vec2(-361.0, 80.0),
-                width: 326.0,
-            },
-            &mut open,
-            |_| (),
-            |ui| {
-                settings_group(ui, "Signal", |ui| {
-                    Property::settings("Input").choice(
-                        ui,
-                        &mut pin,
-                        channel_indices(channels).map(|pin| (pin, format!("D{pin}"))),
-                    );
-                    ui.horizontal(|ui| {
-                        for (backwards, label, icon) in [
-                            (true, "Previous edge", Icon::Back),
-                            (false, "Next edge", Icon::Forward),
-                        ] {
-                            if ui
-                                .add_enabled(!busy, Command::new(label).icon(icon))
-                                .clicked()
-                            {
-                                query = Some(Query::Edge { pin, backwards });
-                            }
-                        }
-                    });
-                });
-                settings_group(ui, "Signal pattern", |ui| {
-                    ui.label(
-                        RichText::new("Click an input to cycle between Any, Low, and High.")
-                            .size(11.5)
-                            .color(MUTED),
-                    );
-                    crate::acquisition::input_pattern(
-                        ui,
-                        channels,
-                        &mut tools.mask,
-                        &mut tools.value,
-                        !busy,
-                    );
-                    ui.horizontal(|ui| {
-                        for (backwards, label) in [(true, "Previous match"), (false, "Next match")]
-                        {
-                            if ui
-                                .add_enabled(!busy && tools.mask != 0, Command::new(label))
-                                .clicked()
-                            {
-                                query = Some(Query::Pattern {
-                                    mask: tools.mask,
-                                    value: tools.value,
-                                    backwards,
-                                });
-                            }
-                        }
-                    });
-                });
-                ui.collapsing("Find pulse by width", |ui| {
-                    Property::settings("Level").choice(
-                        ui,
-                        &mut tools.pulse_high,
-                        [(false, "Low pulse"), (true, "High pulse")],
-                    );
-                    Property::settings("Minimum").count(
-                        ui,
-                        &mut tools.pulse_min_ns,
-                        0..=120_000_000_000,
-                        " ns",
-                    );
-                    Property::settings("Maximum")
-                        .hover("Use 0 for any maximum")
-                        .count(ui, &mut tools.pulse_max_ns, 0..=120_000_000_000, " ns");
-                    let bounds =
-                        timing::pulse_bounds(capture.rate, tools.pulse_min_ns, tools.pulse_max_ns);
-                    if let Some(width) = bounds {
-                        ui.horizontal(|ui| {
-                            for (backwards, label) in
-                                [(true, "Previous pulse"), (false, "Next pulse")]
-                            {
-                                if ui.add_enabled(!busy, Command::new(label)).clicked() {
-                                    query = Some(Query::Pulse {
-                                        query: timing::PulseSearch {
-                                            pin,
-                                            high: tools.pulse_high,
-                                            width: width.clone(),
-                                        },
-                                        backwards,
-                                    });
-                                }
-                            }
-                        });
-                    } else {
-                        ui.label(
-                            RichText::new("No whole sample width fits these limits.")
-                                .color(super::ERROR),
-                        );
-                    }
-                });
-                settings_group(ui, "Measurements", |ui| {
-                    let range = self.nav.marker_range();
-                    let has_range = range.is_some();
-                    if ui
-                        .add_enabled(
-                            !busy && has_range,
-                            Command::new("Measure A–B").icon(Icon::Ruler),
-                        )
-                        .clicked()
-                    {
-                        query = range.map(|range| Query::Measure { pin, range });
-                    }
-                    if !has_range {
-                        ui.label(
-                            RichText::new("Place two timing markers on the waveform.")
-                                .size(11.5)
-                                .color(MUTED),
-                        );
-                    }
-                    if let Some(Outcome::Measured(pin, range, stats)) = &tools.result {
-                        summary(ui, capture.rate, *pin, range, stats);
-                    }
-                });
-                if busy {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Reading waveform…").color(MUTED));
-                        if ui.add(Command::new("Cancel")).clicked() {
-                            tools.cancel();
-                        }
-                    });
-                } else if let Some(Outcome::Found(hit)) = &tools.result {
-                    let label = hit.as_ref().map_or_else(
-                        || "No match in this direction".to_owned(),
-                        |hit| {
-                            let when = waveform::duration(self.nav.time_at(capture, hit.start));
-                            if hit.is_empty() {
-                                format!("Match at {when}")
-                            } else {
-                                format!("{} pulse at {when}", time(hit.len(), capture.rate))
-                            }
-                        },
-                    );
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(label).color(MUTED));
-                        if self.nav.search_hit.is_some()
-                            && ui
-                                .add(Command::icon_only(
-                                    "Clear search result and restart from A or the visible range",
-                                    Icon::Close,
-                                ))
-                                .clicked()
-                        {
-                            self.nav.search_hit = None;
-                            self.nav.search_end = None;
-                            tools.result = None;
-                        }
-                    });
+        let (criteria_changed, labels, queries) = ui
+            .add_enabled_ui(!busy, |ui| {
+                let mut criteria_changed = segments(
+                    ui,
+                    &mut tools.search_mode,
+                    &[
+                        (SearchMode::Edge, "Edge", "Find a signal transition"),
+                        (
+                            SearchMode::Pattern,
+                            "Pattern",
+                            "Find inputs at the specified levels",
+                        ),
+                        (
+                            SearchMode::Pulse,
+                            "Pulse",
+                            "Find a pulse of the specified width",
+                        ),
+                    ],
+                );
+                ui.add_space(7.0);
+                let mut pin = tools
+                    .search_pin
+                    .unwrap_or(self.capture.enabled_channels.trailing_zeros() as usize);
+                if tools.search_mode != SearchMode::Pattern {
+                    criteria_changed |= Property::settings("Input").choice(ui, &mut pin, choices);
+                    tools.search_pin = Some(pin);
                 }
-            },
-        );
-        tools.open = open;
-        tools.pin = Some(pin);
-        if let Some(query) = query {
-            self.start_wave_tool(ctx, query);
+                let directions = [true, false];
+                let (labels, queries) = match tools.search_mode {
+                    SearchMode::Edge => (
+                        ["Previous edge", "Next edge"],
+                        directions.map(|backwards| Some(Query::Edge { pin, backwards })),
+                    ),
+                    SearchMode::Pattern => {
+                        let before = (tools.mask, tools.value);
+                        crate::acquisition::input_pattern(
+                            ui,
+                            self.capture.enabled_channels,
+                            &mut tools.mask,
+                            &mut tools.value,
+                            !busy,
+                        );
+                        let (mask, value) = (tools.mask, tools.value);
+                        criteria_changed |= before != (mask, value);
+                        if mask == 0 {
+                            ui.label(
+                                RichText::new("Set at least one input to Low or High.")
+                                    .color(MUTED),
+                            );
+                        }
+                        (
+                            ["Previous match", "Next match"],
+                            directions.map(|backwards| {
+                                (mask != 0).then_some(Query::Pattern {
+                                    mask,
+                                    value,
+                                    backwards,
+                                })
+                            }),
+                        )
+                    }
+                    SearchMode::Pulse => {
+                        let before = (tools.pulse_high, tools.pulse_min_ns, tools.pulse_max_ns);
+                        Property::settings("Level").choice(
+                            ui,
+                            &mut tools.pulse_high,
+                            [(false, "Low pulse"), (true, "High pulse")],
+                        );
+                        Property::settings("Minimum").count(
+                            ui,
+                            &mut tools.pulse_min_ns,
+                            0..=120_000_000_000,
+                            " ns",
+                        );
+                        Property::settings("Maximum")
+                            .hover("Use 0 for any maximum")
+                            .count(ui, &mut tools.pulse_max_ns, 0..=120_000_000_000, " ns");
+                        criteria_changed |=
+                            before != (tools.pulse_high, tools.pulse_min_ns, tools.pulse_max_ns);
+                        let high = tools.pulse_high;
+                        let width = timing::pulse_bounds(
+                            self.capture.rate,
+                            tools.pulse_min_ns,
+                            tools.pulse_max_ns,
+                        );
+                        if width.is_none() {
+                            ui.label(
+                                RichText::new("No whole sample width fits these limits.")
+                                    .color(ERROR),
+                            );
+                        }
+                        (
+                            ["Previous pulse", "Next pulse"],
+                            directions.map(|backwards| {
+                                width.clone().map(|width| Query::Pulse {
+                                    query: timing::PulseSearch { pin, high, width },
+                                    backwards,
+                                })
+                            }),
+                        )
+                    }
+                };
+                (criteria_changed, labels, queries)
+            })
+            .inner;
+        if criteria_changed {
+            self.clear_wave_search();
         }
+        ui.horizontal_wrapped(|ui| {
+            for ((label, icon), query) in labels
+                .into_iter()
+                .zip([Icon::Back, Icon::Forward])
+                .zip(queries)
+            {
+                if ui
+                    .add_enabled(!busy && query.is_some(), Command::new(label).icon(icon))
+                    .clicked()
+                    && let Some(query) = query
+                {
+                    self.start_wave_tool(ctx, query);
+                }
+            }
+        });
+        if let Some(hit) = &self.wave_tools.search_result {
+            let label = hit.as_ref().map_or_else(
+                || "No match in this direction".to_owned(),
+                |hit| {
+                    let when = waveform::duration(self.nav.time_at(&self.capture, hit.start));
+                    if hit.is_empty() {
+                        format!("Match at {when}")
+                    } else {
+                        format!("{} pulse at {when}", time(hit.len(), self.capture.rate))
+                    }
+                },
+            );
+            ui.label(RichText::new(label).color(MUTED));
+            if self.nav.search_hit.is_some()
+                && ui.add(Command::new("Clear search result")).clicked()
+            {
+                self.clear_wave_search();
+            }
+        }
+        self.wave_tool_progress(ui);
+    }
+
+    fn input_choices(&self) -> Vec<(usize, String)> {
+        channel_indices(self.capture.enabled_channels)
+            .map(|pin| {
+                let name = waveform::input_name(&self.capture, &self.nav.layout, pin);
+                let number = format!("D{pin}");
+                let label = if name == number {
+                    number
+                } else {
+                    format!("{number} · {name}")
+                };
+                (pin, label)
+            })
+            .collect()
+    }
+
+    fn wave_tool_progress(&mut self, ui: &mut Ui) {
+        if self.wave_tools.pending.is_some() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Reading waveform…").color(MUTED));
+                if ui.add(Command::new("Cancel")).clicked() {
+                    self.wave_tools.cancel();
+                }
+            });
+        }
+    }
+
+    fn clear_wave_search(&mut self) {
+        self.wave_tools.search_result = None;
+        self.nav.search_hit = None;
+        self.nav.search_end = None;
     }
 
     fn start_wave_tool(&mut self, ctx: &Context, query: Query) {
         let capture = self.capture.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         self.wave_tools.pending = Some(cancel.clone());
-        self.wave_tools.result = None;
+        if matches!(query, Query::Measure { .. }) {
+            self.wave_tools.measurement = None;
+        } else {
+            self.wave_tools.search_result = None;
+        }
         let from = self
             .nav
             .search_hit
@@ -297,7 +383,9 @@ impl App {
                             timing::measure(&capture, range.clone(), pin, || {
                                 cancel.load(Ordering::Relaxed)
                             })
-                            .map_or(Outcome::Empty, |stats| Outcome::Measured(pin, range, stats))
+                            .map_or(Outcome::Empty, |stats| {
+                                Outcome::Measured(Measurement { pin, range, stats })
+                            })
                         }
                     };
                     capture.read_error().map_or(Ok(outcome), Err)
@@ -317,8 +405,8 @@ impl App {
         }
         self.wave_tools.pending = None;
         match completed.outcome {
-            Ok(outcome) => {
-                if let Outcome::Found(Some(hit)) = &outcome {
+            Ok(Outcome::Found(hit)) => {
+                if let Some(hit) = &hit {
                     self.nav.search_hit = Some(hit.start);
                     self.nav.search_end = (!hit.is_empty()).then_some(hit.end);
                     let span = self
@@ -329,8 +417,10 @@ impl App {
                         .max(2.5 * hit.len() as f64);
                     self.nav.jump(hit.start + hit.len() / 2, span);
                 }
-                self.wave_tools.result = Some(outcome);
+                self.wave_tools.search_result = Some(hit);
             }
+            Ok(Outcome::Measured(result)) => self.wave_tools.measurement = Some(result),
+            Ok(Outcome::Empty) => {}
             Err(error) => self.report(error, true),
         }
     }
@@ -340,51 +430,79 @@ fn time(sample: usize, rate: u64) -> String {
     waveform::duration(sample as f64 / rate as f64)
 }
 
-fn summary(ui: &mut Ui, rate: u64, pin: usize, range: &Range<usize>, stats: &Stats) {
-    heading(
+fn summary(ui: &mut Ui, rate: u64, stats: &Stats) {
+    heading(ui, "Results");
+    key_value(
         ui,
-        &format!(
-            "D{pin} · {} to {}",
-            time(range.start, rate),
-            time(range.end, rate)
-        ),
-    );
-    super::key_value(
-        ui,
-        "High time",
+        "Time high",
         &format!(
             "{:.2}%",
             100.0 * stats.high_samples as f64 / stats.samples as f64
         ),
     );
-    super::key_value(
+    key_value(
         ui,
         "Edges",
         &format!("{} rising · {} falling", stats.rising, stats.falling),
     );
     if let Some(span) = stats.rising_span {
         let period = span as f64 / (stats.rising - 1) as f64 / rate as f64;
-        super::key_value(
+        key_value(
             ui,
-            "Clock",
-            &format!(
-                "{} · {}",
-                waveform::rate((1.0 / period).round() as u64),
-                waveform::duration(period)
-            ),
+            "Average frequency",
+            &waveform::rate((1.0 / period).round() as u64),
         );
+        key_value(ui, "Average period", &waveform::duration(period));
     }
+    ui.add_space(5.0);
+    heading(ui, "Complete pulse widths");
     for (name, widths) in [
-        ("High pulse", stats.high_pulse),
-        ("Low pulse", stats.low_pulse),
+        ("High (min–max)", stats.high_pulse),
+        ("Low (min–max)", stats.low_pulse),
     ] {
-        if let Some((min, max)) = widths {
-            let value = if min == max {
-                time(min, rate)
-            } else {
-                format!("{} – {}", time(min, rate), time(max, rate))
-            };
-            super::key_value(ui, name, &value);
+        let value = match widths {
+            Some((min, max)) if min == max => time(min, rate),
+            Some((min, max)) => format!("{} – {}", time(min, rate), time(max, rate)),
+            None => "None in range".to_owned(),
+        };
+        key_value(ui, name, &value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_results_do_not_displace_the_measurement_and_its_interval() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, Some("unused.png".into()), None);
+        let range = 3326..7246;
+        app.nav.a = Some(range.start);
+        app.nav.b = Some(range.end);
+        app.wave_tools.measure_pin = Some(2);
+        let stats = timing::measure(&app.capture, range.clone(), 2, || false).unwrap();
+        app.wave_tools.measurement = Some(Measurement {
+            pin: 2,
+            range,
+            stats,
+        });
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        app.wave_tools.pending = Some(cancel.clone());
+        app.finish_wave_tool(Completed {
+            cancel,
+            outcome: Ok(Outcome::Found(Some(7000..7000))),
+        });
+
+        let mut output = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+            app.measurement_panel(ui, &ctx)
+        });
+        output.textures_delta.clear();
+        for label in ["D2 · I²C SCL", "326.667 µs", "50.00%", "61.224 kHz"] {
+            assert!(output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, eframe::egui::Shape::Text(text) if text.galley.text() == label)
+            }), "missing measurement value {label}");
         }
     }
 }
