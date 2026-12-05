@@ -465,13 +465,14 @@ fn comparison_header(
             ui.horizontal(|ui| {
                 heading(ui, role);
                 let width = (ui.available_width() - reserved).max(28.0);
-                ui.add_sized(
-                    [width, 28.0],
-                    egui::Label::new(&capture.title)
-                        .halign(egui::Align::Min)
-                        .truncate(),
-                )
-                .on_hover_text(&capture.title);
+                ui.allocate_ui_with_layout(
+                    vec2(width, 28.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(egui::Label::new(&capture.title).truncate())
+                            .on_hover_text(&capture.title);
+                    },
+                );
                 trailing(ui, actions);
             });
             let zero = if nav.zero_at_trigger && capture.trigger_sample.is_some() {
@@ -486,4 +487,62 @@ fn comparison_header(
             ui.add(egui::Label::new(RichText::new(&detail).size(11.5).color(MUTED)).truncate())
                 .on_hover_text(detail);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_view_preserves_its_extent_until_linking_is_enabled() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, Some("unused.png".into()), None);
+        let capture = Arc::new(Capture::new(
+            "Reference".into(),
+            6_000_000,
+            app.capture.names.clone(),
+            vec![0; 24_000],
+        ));
+        let mut nav = Navigation::new(capture.len());
+        let independent = waveform::View {
+            first: 1_000.0,
+            span: 2_000.0,
+        };
+        nav.view = independent;
+        app.comparison = Some(Box::new(
+            Reference {
+                state: Session::snapshot(&capture, &nav, &[]),
+                capture,
+                linked: false,
+            }
+            .into(),
+        ));
+        app.nav.view = waveform::View {
+            first: 12_000.0,
+            span: 6_000.0,
+        };
+        let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(480.0, 420.0));
+        for linked in [false, true] {
+            app.comparison.as_mut().unwrap().linked = linked;
+            let alignment = app.comparison_rows().unwrap();
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(bounds),
+                    ..Default::default()
+                },
+                |ui| app.draw_comparison(ui, bounds, &alignment),
+            );
+            frame.textures_delta.clear();
+            let view = app.comparison.as_ref().unwrap().nav.view;
+            let expected = if linked {
+                waveform::View {
+                    first: 6_000.0,
+                    span: 3_000.0,
+                }
+            } else {
+                independent
+            };
+            assert_eq!((view.first, view.span), (expected.first, expected.span));
+        }
+    }
 }

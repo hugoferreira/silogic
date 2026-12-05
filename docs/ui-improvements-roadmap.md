@@ -134,3 +134,5 @@ This roadmap records the visual audit of the seven screenshots published in `26f
 ## Verify each milestone
 
 Recreate the relevant screenshot states before and after the change. Exercise the workflow in the app at normal and narrow window sizes, including keyboard focus and the transitions the still images cannot show. Use the same capture, sample rates, and display size when comparing render or recording performance. For changes in the acquisition path, verify the saved data and check preview latency and recording throughput against the existing measurements. [Feature milestones](feature-gaps.md#implementation-milestones) · [Performance measurements](dependency-adoption.md)
+
+The final macOS verification covered native renders from the default size down to 900 × 655. Workspace tests cover focused command activation, forward and reverse navigation for all three search modes, and linked and independent 6 MS/s reference views. The waveform help menu keeps the visible span and capture and marker durations available at narrow widths.

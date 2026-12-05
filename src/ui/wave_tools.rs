@@ -474,6 +474,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn edge_pattern_and_pulse_navigation_advance_and_reverse_from_a_match() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, Some("unused.png".into()), None);
+        let queries: [fn(bool) -> Query; 3] = [
+            |backwards| Query::Edge { pin: 2, backwards },
+            |backwards| Query::Pattern {
+                mask: 1 << 2,
+                value: 1 << 2,
+                backwards,
+            },
+            |backwards| Query::Pulse {
+                query: timing::PulseSearch {
+                    pin: 2,
+                    high: true,
+                    width: 90..106,
+                },
+                backwards,
+            },
+        ];
+        let search = |app: &mut App, query| {
+            app.start_wave_tool(&ctx, query);
+            while let Ok(message) = app.rx.recv_timeout(std::time::Duration::from_secs(2)) {
+                if let Message::WaveResult(completed) = message {
+                    app.finish_wave_tool(completed);
+                    return app.nav.search_hit.expect("a signal match");
+                }
+            }
+            panic!("waveform search did not finish");
+        };
+        for query in queries {
+            app.clear_wave_search();
+            app.nav.a = Some(0);
+            let first = search(&mut app, query(false));
+            let next = search(&mut app, query(false));
+            assert!(next > first);
+            let previous = if matches!(query(false), Query::Pattern { .. }) {
+                app.capture.next_change(first, 1 << 2).unwrap() - 1
+            } else {
+                first
+            };
+            assert_eq!(search(&mut app, query(true)), previous);
+        }
+    }
+
+    #[test]
     fn search_results_do_not_displace_the_measurement_and_its_interval() {
         let ctx = Context::default();
         let mut app = App::new(&ctx, Some("unused.png".into()), None);

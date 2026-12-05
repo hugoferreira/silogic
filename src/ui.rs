@@ -653,6 +653,25 @@ impl App {
                             ui.label("Shift-drag to zoom into a range");
                             ui.label("Choose Measure to place A and B");
                             ui.label("Alt-scroll to scroll through inputs");
+                            ui.separator();
+                            let rate = self.capture.rate as f64;
+                            key_value(
+                                ui,
+                                "Visible span",
+                                &waveform::duration(self.nav.view.span / rate),
+                            );
+                            key_value(
+                                ui,
+                                "Capture duration",
+                                &waveform::duration(self.capture.len() as f64 / rate),
+                            );
+                            if let Some(range) = self.nav.marker_range() {
+                                key_value(
+                                    ui,
+                                    "A–B duration",
+                                    &waveform::duration(range.len() as f64 / rate),
+                                );
+                            }
                         });
                     if ui.available_width() >= 103.0 {
                         metric(
@@ -1467,6 +1486,39 @@ fn key_value(ui: &mut Ui, key: &str, value: &str) -> egui::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focused_commands_activate_with_enter() {
+        let ctx = Context::default();
+        theme::install_dark(&ctx);
+        let mut clicked = false;
+        let enter = egui::Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for (step, events) in [Vec::new(), vec![enter]].into_iter().enumerate() {
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = ui.add(Command::new("Measure").icon(Icon::Ruler));
+                    if step == 0 {
+                        response.request_focus();
+                    } else {
+                        assert!(response.has_focus());
+                        clicked = response.clicked();
+                    }
+                },
+            );
+            frame.textures_delta.clear();
+        }
+        assert!(clicked);
+    }
 
     #[test]
     fn capture_context_and_sidebar_recovery_fit_the_minimum_window() {
