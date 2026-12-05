@@ -18,6 +18,9 @@ Storage behavior and measurements are described in
 [../MECHANICS.md](../MECHANICS.md) under the save-format and "Continuous
 acquisition" sections.
 
+See the [protocol decoder roadmap](../docs/protocol-decoder-roadmap.md) for
+planned decoders and Rust library candidates.
+
 ## Formats
 
 | Magic | Use |

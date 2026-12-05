@@ -18,7 +18,7 @@ Trigger mode supports an edge or level on one input, pulse-width conditions with
 
 ## Protocol decoding
 
-SiLogic ships three built-in decoders. The packet table holds up to 100,000 events per decoder. Decoding the visible time range or the A–B interval reaches later traffic, and full-capture search and **Export all matches** run beyond the table limit. Missing capabilities include resumable decoder checkpoints, additional protocols such as CAN, LIN, 1-Wire, and JTAG, and a plugin and stacking interface. Stacking enables workflows such as UART to Modbus RTU or I²C to DS1307 register operations. [SiLogic decoder implementation](../silogic-capture/src/decode.rs) · [sigrok decoder catalog](https://sigrok.org/wiki/Protocol_decoders) · [PulseView decoder stacking](https://sigrok.org/doc/pulseview/unstable/manual.html#_decoder_stacking)
+SiLogic ships three built-in decoders. The packet table holds up to 100,000 events per decoder. Decoding the visible time range or the A–B interval reaches later traffic, and full-capture search and **Export all matches** run beyond the table limit. The [decoder roadmap](protocol-decoder-roadmap.md) ranks the missing protocols and records which Rust libraries can handle them. Other gaps include resumable decoder checkpoints and a plugin and stacking interface. Stacking enables workflows such as UART to Modbus RTU or I²C to DS1307 register operations. [SiLogic decoder implementation](../silogic-capture/src/decode.rs) · [sigrok decoder catalog](https://sigrok.org/wiki/Protocol_decoders) · [PulseView decoder stacking](https://sigrok.org/doc/pulseview/unstable/manual.html#_decoder_stacking)
 
 ## Saved analysis
 
@@ -41,7 +41,7 @@ This ranking assumes SiLogic stays focused on debugging physical digital signals
 | 5 | **Compound triggers** | [Milestone 5](#implementation-milestones) | Catches faults such as a short reset pulse while chip select is asserted. Add pulse-width and channel-state conditions before protocol-result triggers. |
 | 6 | **Saved analysis sessions and bus traces** | [Milestone 6](#implementation-milestones) | Preserves channel aliases, ordering, bus groups and display radix, decoder mappings, named markers, and zoom. This saves setup time when repeating a bench test or handing off a capture. Side-by-side views would help compare runs. |
 | 7 | **Live waveform preview** | [Milestone 7](#implementation-milestones) | Lets users verify probe connections and signal activity before stopping a recording. A preview should keep USB acquisition and disk writing responsive. |
-| 8 | **More protocols, plugins, and decoder stacking** | Open | Opens new debugging workflows and lets device-specific decoders build on UART, SPI, or I²C. Protocol demand should guide which decoders come first. |
+| 8 | **More protocols, plugins, and decoder stacking** | [Open](protocol-decoder-roadmap.md) | Opens new debugging workflows and lets device-specific decoders build on UART, SPI, or I²C. |
 | 9 | **Headless capture, decode, and conversion** | Open | Enables automated bench tests and repeatable exports. Sipeed's sigrok-cli plugin already provides an alternative for scripted capture on this hardware. |
 | 10 | **Additional raw formats** | Open | Adds `.sr` export for sigrok sessions and raw CSV or packed binary for scripts. These extend the interoperability that VCD delivers first. |
 | 11 | **More analyzers and mixed-signal capture** | Open | Widens the range of supported benches. Each new device or signal type adds integration and hardware validation work. |
