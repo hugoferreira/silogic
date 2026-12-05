@@ -1,6 +1,6 @@
 use super::{App, Message, Panel, analysis::Comparison, key_value};
 use crate::{
-    capture::{self, Capture},
+    capture::{self, Capture, export},
     decode,
     device::{self, CaptureError, CaptureMode, Device, Phase, continuous},
     library::{self, Entry},
@@ -10,7 +10,7 @@ use crate::{
 use eframe::egui::{Context, Label, RichText, Ui};
 use silogic_controls::{heading, rule, theme::MUTED};
 use std::{
-    io::{BufWriter, Write},
+    io::BufWriter,
     ops::Range,
     path::{Path, PathBuf},
     sync::{
@@ -123,6 +123,7 @@ impl App {
             self.sidebar_open = true;
             self.show_live = true;
             self.reuse_live_labels = false;
+            self.live_drawing.fit();
         }
         let cancel = Arc::new(AtomicBool::new(false));
         self.capture_job = CaptureJob::Recording {
@@ -373,6 +374,11 @@ impl App {
         let folder = self.folder.clone();
         let old_name = history_index.map(|index| self.library.history[index].name.clone());
         self.worker(ctx, move || {
+            match silogic_capture::trace::open(&path) {
+                Ok(Some(trace)) => return Message::TraceOpened(Box::new(trace)),
+                Ok(None) => {}
+                Err(error) => return Message::Capture(Err(CaptureError::Failed(error))),
+            }
             if path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case(session::EXTENSION))
@@ -426,6 +432,7 @@ impl App {
                 interrupted,
                 session,
             }) => {
+                self.trace_view = None;
                 let added_entry = new_entry.is_some();
                 let history_index = match new_entry {
                     Some(entry) => {
@@ -498,7 +505,7 @@ impl App {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter(
                 "Captures and sessions",
-                &["silogic", "sr", session::EXTENSION],
+                &["silogic", "sr", "vcd", "fst", session::EXTENSION],
             )
             .pick_file()
         {
@@ -521,33 +528,42 @@ impl App {
         }
     }
 
-    pub(super) fn export_vcd(&mut self, ctx: &Context, range: Range<usize>) {
+    pub(super) fn export_waveform(
+        &mut self,
+        ctx: &Context,
+        range: Range<usize>,
+        format: export::Format,
+    ) {
         let suffix = if range.len() == self.capture.len() {
             ""
         } else {
             "-selection"
         };
         let Some(path) = rfd::FileDialog::new()
-            .set_file_name(format!("{}{suffix}.vcd", self.capture.title))
-            .add_filter("Value change dump", &["vcd"])
+            .set_file_name(format!(
+                "{}{suffix}.{}",
+                self.capture.title,
+                format.extension()
+            ))
+            .add_filter(format.label(), &[format.extension()])
             .save_file()
         else {
             return;
         };
         let capture = self.capture.clone();
-        let progress = Arc::new(capture::vcd::ExportProgress::new(range.len()));
-        self.exporting_vcd = Some(progress.clone());
+        let progress = Arc::new(export::ExportProgress::new(range.len()));
+        self.exporting_waveform = Some((format, progress.clone()));
         let aliases = self.nav.layout.aliases.clone();
-        self.report("Exporting VCD waveform…", false);
+        self.report(format!("Exporting {} waveform…", format.label()), false);
         self.worker(ctx, move || {
             let mut cancelled = false;
             let result = library::write_atomic(&path, |file| {
                 let capture = capture
                     .background_reader()
                     .map_err(|error| error.to_string())?;
-                let mut writer = BufWriter::with_capacity(64 * 1024, file);
-                capture::vcd::write(&capture, range, &aliases, &mut writer, Some(&progress))
-                    .and_then(|()| writer.flush())
+                let writer = BufWriter::with_capacity(64 * 1024, file);
+                format
+                    .write(&capture, range, &aliases, writer, Some(&progress))
                     .and_then(|()| {
                         if progress.cancelled() {
                             Err(std::io::ErrorKind::Interrupted.into())
@@ -561,11 +577,14 @@ impl App {
                         error.to_string()
                     })
             });
-            Message::VcdExported(if cancelled {
-                Ok(false)
-            } else {
-                result.map(|()| true)
-            })
+            Message::WaveformExported(
+                format,
+                if cancelled {
+                    Ok(false)
+                } else {
+                    result.map(|()| true)
+                },
+            )
         });
     }
 }
@@ -631,6 +650,7 @@ mod tests {
             first: end - 2_000,
             end,
             bins: Vec::new(),
+            tail: None,
         };
         progress.set_test_preview(preview(10_000));
         app.toggle_preview_freeze();

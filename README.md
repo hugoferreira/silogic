@@ -1,7 +1,8 @@
 # SiLogic
 
-SiLogic is a Rust desktop logic analyzer for the Sipeed SLogic16U3. Capture
-digital signals, measure timing, and decode UART, I²C, and SPI traffic.
+SiLogic is a Rust logic analyzer with native Sipeed SLogic16U3 acquisition.
+Capture digital signals, measure timing, and decode UART, I²C, and SPI traffic.
+The desktop app also opens mixed-signal sigrok sessions and HDL traces.
 
 [Project website](https://hugosereno.com/silogic/)
 
@@ -57,10 +58,11 @@ To decode your recording, click **Add** under **Protocol decoders** in
 | Format | What you can do |
 | --- | --- |
 | `.silogic` | Open and save native captures. Continuous recordings use an index so large captures can be browsed from disk. |
-| `.sr` | Import single-device digital sigrok sessions with up to 16 channels and 64 million samples. |
+| `.sr` | Import and export single-device digital sigrok sessions. Mixed-signal and wider digital sessions open in the trace viewer, which supports up to 64 digital inputs, 64 million digital samples per input, and 64 million analog samples across channels. |
 | `.slsession` | Save and reopen captures with decoder settings, markers, layout, and view state, including comparisons. |
-| `.vcd` | Export the full waveform or the A–B interval for tools such as GTKWave. |
-| `.csv` | Export displayed packets or all matches for the active filters and time range, in timestamp order. |
+| `.vcd`, `.fst` | Open HDL traces with hierarchical signal names, vectors, irregular timestamps, and `X`/`Z` values. VCD is also a waveform export format. |
+| `.csv` | Export raw samples with time and one column per input, or export decoded packets from the packet table. |
+| `.bin` | Export one byte per sample when the highest enabled input is D7 or lower and two little-endian bytes otherwise. Pin bits keep their positions, disabled bits are zero, and sample rate is supplied separately. |
 
 Open a capture or session with **File → Open capture…**, or pass its path
 on launch.
@@ -68,6 +70,38 @@ on launch.
 ```sh
 cargo run --locked -- path/to/capture.silogic
 ```
+
+Use **File → Export waveform** or **Export A–B** for VCD, Sigrok, raw CSV,
+or packed binary. The A–B export starts at zero and excludes the sample at B.
+During continuous recording, scroll or pinch to zoom and drag to pan. Use
+**Scale → Latest samples** for exact recent samples, **Fit preview** for the
+rolling summary, and **Freeze preview** to hold either view while recording.
+
+## Command line
+
+The `silogic-cli` package runs without a window. It can inspect saved captures,
+convert digital captures, list native devices, and record a fixed sample count.
+
+```sh
+cargo run --locked -p silogic-cli -- device list --json
+cargo run --locked -p silogic-cli -- capture record --inputs 0,3 --rate-mhz 10 --samples 100000 --output bench.silogic
+cargo run --locked -p silogic-cli -- capture convert bench.silogic --format vcd --output bench.vcd
+```
+
+Use an installed `sigrok-cli` for compatible additional analyzers and
+mixed-signal hardware. Scan first, then supply the driver and channel
+selection reported by sigrok. `--sigrok-cli` can select another executable.
+Open the resulting `.sr` session in the desktop app.
+
+```sh
+cargo run --locked -p silogic-cli -- device scan
+cargo run --locked -p silogic-cli -- capture sigrok --driver fx2lafw --rate-hz 1000000 --samples 100000 --output bench.sr
+```
+
+Use `--help` on any command. `--json` returns one structured result with
+`schema_version: 1` and `ok`. Operation errors return exit status 1 and a
+diagnostic on stderr. Invalid arguments return status 2. Commands never
+prompt. Supply `--force` to replace an output file after a successful write.
 
 ## Development
 

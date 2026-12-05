@@ -12,11 +12,20 @@ use std::sync::{Arc, Weak};
 #[derive(Default)]
 pub struct LiveDrawing {
     source: Weak<Preview>,
-    layout: Option<(Rect, f32)>,
+    layout: Option<(Rect, f32, usize, usize)>,
     mesh: Arc<Mesh>,
+    view: Option<(f64, f64)>,
 }
 
 impl LiveDrawing {
+    pub fn fit(&mut self) {
+        self.view = None;
+    }
+
+    pub fn latest(&mut self) {
+        self.view = Some((0.0, 1024.0));
+    }
+
     pub fn draw(
         &mut self,
         ui: &Ui,
@@ -44,18 +53,62 @@ impl LiveDrawing {
             ),
             pos2(bounds.right() - 16.0, bounds.bottom() - 14.0),
         );
+        let total = preview.end - preview.first;
+        if plot.width() <= 1.0 || total == 0 {
+            return;
+        }
+        let (distance, span) = self.view.unwrap_or((0.0, total as f64));
+        let span = span.clamp(1.0, total as f64);
+        let mut start = (total as f64 - distance - span).clamp(0.0, total as f64 - span);
+        let response = ui.interact(
+            plot,
+            ui.id().with("live preview scale"),
+            egui::Sense::drag(),
+        );
+        let mut span = span;
+        if let Some(position) = response.hover_pos() {
+            let anchor = f64::from((position.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
+            let zoom = ui.input(|input| {
+                f64::from(input.zoom_delta())
+                    * (f64::from(input.smooth_scroll_delta.y) * 0.003).exp()
+            });
+            if zoom != 1.0 {
+                let next_span = (span / zoom).clamp(1.0, total as f64);
+                start += (span - next_span) * anchor;
+                span = next_span;
+                start = start.clamp(0.0, total as f64 - span);
+                self.view = Some((total as f64 - start - span, span));
+            }
+        }
+        let drag = response.drag_motion().x;
+        if drag != 0.0 {
+            start = (start - f64::from(drag / plot.width()) * span).clamp(0.0, total as f64 - span);
+            self.view = Some((total as f64 - start - span, span));
+        }
+        let first = start as usize;
+        let end = ((start + span).ceil() as usize).clamp(first + 1, total);
         painter.text(
             pos2(plot.left(), bounds.top() + 5.0),
             Align2::LEFT_TOP,
-            "Time since recording started",
+            if preview
+                .tail
+                .as_ref()
+                .is_some_and(|tail| exact_samples(tail.len(), total, first, end))
+            {
+                "Time since recording started · exact samples"
+            } else {
+                "Time since recording started · summary"
+            },
             FontId::proportional(11.0),
             MUTED,
         );
         let divisions = if plot.width() >= 460.0 { 4 } else { 2 };
-        let span = preview.end - preview.first;
+        let span = end - first;
         for tick in 0..=divisions {
-            let sample =
-                preview.first + (span / divisions) * tick + (span % divisions) * tick / divisions;
+            let sample = preview.first
+                + first
+                + (span / divisions) * tick
+                + (span % divisions) * tick / divisions;
             let x = plot.left() + plot.width() * tick as f32 / divisions as f32;
             let anchor = match tick {
                 0 => Align2::LEFT_BOTTOM,
@@ -109,7 +162,7 @@ impl LiveDrawing {
             );
         }
 
-        let layout = (plot, ui.pixels_per_point());
+        let layout = (plot, ui.pixels_per_point(), first, end);
         if !std::ptr::eq(self.source.as_ptr(), Arc::as_ptr(preview)) || self.layout != Some(layout)
         {
             self.source = Arc::downgrade(preview);
@@ -121,7 +174,7 @@ impl LiveDrawing {
                     plot.x_range(),
                     (y - row_height * 0.23)..=(y + row_height * 0.23),
                 );
-                trace(&mut batch, bounds, preview, pin);
+                trace(&mut batch, bounds, preview, pin, first, end);
             }
         }
         painter
@@ -137,15 +190,41 @@ enum Level {
     Activity,
 }
 
-fn trace(batch: &mut StrokeBatch<'_>, bounds: Rect, preview: &Preview, pin: usize) {
+fn trace(
+    batch: &mut StrokeBatch<'_>,
+    bounds: Rect,
+    preview: &Preview,
+    pin: usize,
+    first: usize,
+    end: usize,
+) {
     let mask = 1 << pin;
+    let total = preview.end - preview.first;
     let color = channel_color(pin);
-    let samples = (preview.end - preview.first) as f64;
-    let x = |sample| bounds.left() + (sample as f64 / samples) as f32 * bounds.width();
-    let levels = preview
-        .bins
-        .iter()
-        .map(|bin| {
+    if let Some(tail) = &preview.tail
+        && exact_samples(tail.len(), total, first, end)
+    {
+        let offset = total - tail.len();
+        let levels = tail
+            .slice(first - offset..end - offset)
+            .iter()
+            .map(|sample| {
+                (
+                    Some(if sample & mask == 0 {
+                        Level::Low
+                    } else {
+                        Level::High
+                    }),
+                    1,
+                )
+            });
+        trace_levels(batch, bounds, color, end - first, levels);
+    } else {
+        let mut at = 0;
+        let levels = preview.bins.iter().filter_map(|bin| {
+            let start = at;
+            at += bin.count;
+            let count = at.min(end).saturating_sub(start.max(first));
             let level = if bin.always_high & mask != 0 {
                 Level::High
             } else if bin.ever_high & mask != 0 {
@@ -153,11 +232,26 @@ fn trace(batch: &mut StrokeBatch<'_>, bounds: Rect, preview: &Preview, pin: usiz
             } else {
                 Level::Low
             };
-            (Some(level), bin.count)
-        })
-        .chain([(None, 0)]);
+            (count != 0).then_some((Some(level), count))
+        });
+        trace_levels(batch, bounds, color, end - first, levels);
+    }
+}
+
+fn exact_samples(tail: usize, total: usize, first: usize, end: usize) -> bool {
+    total - first <= tail && end - first <= 2048
+}
+
+fn trace_levels(
+    batch: &mut StrokeBatch<'_>,
+    bounds: Rect,
+    color: egui::Color32,
+    samples: usize,
+    levels: impl Iterator<Item = (Option<Level>, usize)>,
+) {
+    let x = |sample| bounds.left() + (sample as f64 / samples as f64) as f32 * bounds.width();
     let (mut start, mut end, mut previous) = (0, 0, None);
-    for (level, count) in levels {
+    for (level, count) in levels.chain([(None, 0)]) {
         if level != previous {
             match previous {
                 Some(Level::Low) => batch.horizontal(x(start), x(end), bounds.bottom(), 1.2, color),

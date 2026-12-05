@@ -32,7 +32,7 @@ impl ExportProgress {
         self.cancelled.load(Relaxed)
     }
 
-    fn checkpoint(&self, sample: usize) -> io::Result<()> {
+    pub(super) fn checkpoint(&self, sample: usize) -> io::Result<()> {
         if self.cancelled() {
             return Err(io::Error::from(io::ErrorKind::Interrupted));
         }

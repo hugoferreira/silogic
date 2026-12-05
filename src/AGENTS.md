@@ -22,6 +22,7 @@ cargo run --locked -- --screenshot shots/out.png    # render the demo to a PNG a
 | [session](session.rs) | `.slsession` files: layout, buses, bookmarks, paired comparisons |
 | [library](library.rs) | History and settings in `library.json` in the per-OS app-data folder |
 | [waveform](waveform.rs) | Waveform drawing, navigation, view history, mesh reuse |
+| [ui/trace_view.rs](ui/trace_view.rs) | HDL and mixed-signal trace viewer with filtering and navigation |
 | [native](native.rs) | winit event loop with a 120 Hz frame pacer; [native/display](native/display.rs) is the macOS CVDisplayLink binding |
 | [ui](ui.rs) | `App` state and panels, one file per panel under [ui/](ui/) |
 | [acquisition](acquisition.rs) | Device setup panel and pinout widget |

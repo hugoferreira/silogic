@@ -8,6 +8,7 @@ Read the relevant guide before editing.
 
 - [App UI, waveform, decoders, sessions, and screenshots](src/AGENTS.md)
 - [Capture storage, timing, decoders, and exports](silogic-capture/AGENTS.md)
+- [Headless capture and conversion commands](silogic-cli/AGENTS.md)
 - [Packed samples and shared SPI primitives](silogic-signal/src/lib.rs)
 - [USB acquisition, device registers, and triggers](slogic-usb/AGENTS.md)
 - [Theme and shared widgets](controls/AGENTS.md)

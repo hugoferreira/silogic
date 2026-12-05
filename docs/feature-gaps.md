@@ -6,7 +6,7 @@ SiLogic supports SLogic16U3 timer capture, software triggers with pre-trigger hi
 
 ## Interoperability
 
-SiLogic opens native `.silogic` files and imports digital `.sr` sessions with one device, up to 16 channels, and up to 64 million samples. Save As writes the native format. VCD export covers the full waveform or the A–B interval, so captures open in GTKWave and PulseView. CSV export contains the displayed decoded packets or all matches for the active filters and time range. Raw waveform export to `.sr`, CSV, or packed binary is missing. [SiLogic capture reader](../silogic-capture/src/capture.rs) · [VCD export](../silogic-capture/src/capture/vcd.rs) · [Packet export](../silogic-capture/src/decode/csv.rs) · [PulseView import and export](https://sigrok.org/doc/pulseview/unstable/manual.html#_data_import_export) · [GTKWave formats](https://gtkwave.github.io/gtkwave/index.html)
+SiLogic opens native `.silogic` files and single-device `.sr` sessions. Digital sessions with up to 16 inputs and 64 million samples open in the capture workspace. Wider and analog sessions open in the trace viewer. Save As writes the native format. Waveform exports cover the full capture or the A–B interval in VCD, `.sr`, raw CSV, and packed binary. The packet table exports decoded packets independently. [Capture reader](../silogic-capture/src/capture.rs) · [Trace reader](../silogic-capture/src/trace.rs) · [Waveform exports](../silogic-capture/src/capture/export.rs)
 
 ## Waveform search and measurement
 
@@ -14,7 +14,7 @@ Packet search matches text in decoded events. Signal search covers next and prev
 
 ## Triggering and live capture
 
-Trigger mode supports an edge or level on one input, pulse-width conditions with qualifying levels on other inputs, and a matching SPI word. The trigger position is saved with the capture and shown as a marker with a jump action. Continuous recording shows a live preview of recent signals alongside elapsed time, buffer memory, and disk use. Triggers on UART or I²C results, multi-event triggering, live zoom, and decoding during a recording are missing. [USB triggers](../slogic-usb/src/stream.rs) · [SiLogic capture flow](../src/ui/captures.rs) · [Live preview](../src/device/continuous/preview.rs) · [Saleae capture modes](https://www.saleae.com/support/logic-software/capturing-data/capture-modes)
+Trigger mode supports an edge or level on one input, pulse-width conditions with qualifying levels on other inputs, and a matching SPI word. The trigger position is saved with the capture and shown as a marker with a jump action. Continuous recording shows a live preview of recent signals alongside elapsed time, buffer memory, and disk use. The preview can zoom, pan, and show exact samples near the end. Triggers on UART or I²C results, multi-event triggering, and decoding during a recording are missing. [USB triggers](../slogic-usb/src/stream.rs) · [SiLogic capture flow](../src/ui/captures.rs) · [Live preview](../src/device/continuous/preview.rs)
 
 ## Protocol decoding
 
@@ -26,11 +26,11 @@ The local history remembers decoder settings for recorded captures. A `.slsessio
 
 ## Hardware and automation
 
-SiLogic supports one digital analyzer model. Broader device coverage and analog or mixed-signal acquisition are gaps relative to sigrok. The SiLogic command line opens a capture or saves a screenshot through the GUI. Headless device discovery, capture, decode, and format conversion are missing. Sipeed documents scripted SLogic16U3 acquisition through its sigrok-cli plugin. [SiLogic command line](../src/main.rs) · [sigrok supported hardware](https://sigrok.org/wiki/Supported_hardware) · [sigrok-cli](https://sigrok.org/wiki/Sigrok-cli) · [Sipeed scripted capture guide](https://github.com/sipeed/sipeed_wiki/blob/main/docs/hardware/en/logic_analyzer/slogic_agent/readme.md)
+The desktop app drives the SLogic16U3 directly. `silogic-cli` adds native headless discovery and fixed-length capture, capture inspection, and digital format conversion. It also invokes an installed `sigrok-cli` to scan and record from compatible digital and analog devices. The desktop trace viewer displays the resulting mixed-signal sessions. A headless protocol-decode command remains open. [Command-line examples](../README.md#command-line) · [sigrok supported hardware](https://sigrok.org/wiki/Supported_hardware) · [Sipeed scripted capture guide](https://github.com/sipeed/sipeed_wiki/blob/main/docs/hardware/en/logic_analyzer/slogic_agent/readme.md)
 
 ## Ranked feature gaps
 
-This ranking assumes SiLogic stays focused on debugging physical digital signals with the SLogic16U3. It weighs how often a gap blocks a capture, diagnosis, or handoff. Existing workarounds and implementation scope break close calls. The ranking was made at the baseline commit. Ranks 1–7 are implemented and ranks 8–12 remain open.
+This ranking assumes SiLogic stays focused on debugging physical digital signals with the SLogic16U3. It weighs how often a gap blocks a capture, diagnosis, or handoff. Existing workarounds and implementation scope break close calls. The ranking was made at the baseline commit.
 
 | Rank | Gap | Status | Why it sits here |
 | --- | --- | --- | --- |
@@ -42,18 +42,18 @@ This ranking assumes SiLogic stays focused on debugging physical digital signals
 | 6 | **Saved analysis sessions and bus traces** | [Milestone 6](#implementation-milestones) | Preserves channel aliases, ordering, bus groups and display radix, decoder mappings, named markers, and zoom. This saves setup time when repeating a bench test or handing off a capture. Side-by-side views would help compare runs. |
 | 7 | **Live waveform preview** | [Milestone 7](#implementation-milestones) | Lets users verify probe connections and signal activity before stopping a recording. A preview should keep USB acquisition and disk writing responsive. |
 | 8 | **More protocols, plugins, and decoder stacking** | [Open](protocol-decoder-roadmap.md) | Opens new debugging workflows and lets device-specific decoders build on UART, SPI, or I²C. |
-| 9 | **Headless capture, decode, and conversion** | Open | Enables automated bench tests and repeatable exports. Sipeed's sigrok-cli plugin already provides an alternative for scripted capture on this hardware. |
-| 10 | **Additional raw formats** | Open | Adds `.sr` export for sigrok sessions and raw CSV or packed binary for scripts. These extend the interoperability that VCD delivers first. |
-| 11 | **More analyzers and mixed-signal capture** | Open | Widens the range of supported benches. Each new device or signal type adds integration and hardware validation work. |
-| 12 | **HDL simulation trace import** | Open | Opens a separate simulation workflow with a richer signal model. VCD export already connects physical captures to GTKWave. |
+| 9 | **Headless capture, decode, and conversion** | [Capture and conversion implemented](#9-headless-capture-and-conversion) | Enables automated bench tests and repeatable exports. Headless protocol decoding remains open. |
+| 10 | **Additional raw formats** | [Implemented](#10-additional-raw-formats) | Adds `.sr` export for sigrok sessions and raw CSV or packed binary for scripts. |
+| 11 | **More analyzers and mixed-signal capture** | [Available through sigrok-cli](#11-sigrok-hardware-and-mixed-signal-sessions) | Uses sigrok's device drivers for additional hardware and retains analog and digital lanes in the trace viewer. |
+| 12 | **HDL simulation trace import** | [Implemented](#12-hdl-simulation-trace-import) | Opens VCD and FST in a separate trace viewer that preserves irregular timing and four-state values. |
 
-Full HDL trace viewing is a separate milestone. To import VCD or FST faithfully, the viewer would need to represent irregular transition times, hierarchical signal names, vectors, and four-state values including `X` and `Z`. SiLogic's current capture model uses a uniform sample rate and up to 16 two-state digital channels. [SiLogic capture model](../silogic-capture/src/capture.rs) · [GTKWave HDL workflow](https://gtkwave.github.io/gtkwave/index.html)
+The capture and trace workspaces use different data models. The native capture model uses a uniform sample rate and up to 16 two-state digital channels. The trace viewer preserves simulation timestamps and displays analog or wider digital captures. [Capture model](../silogic-capture/src/capture.rs) · [Trace model](../silogic-capture/src/trace.rs)
 
 ## Implementation milestones
 
 ### 1. Raw VCD export
 
-Use **File → Export waveform as VCD** for the entire capture or **Export A–B as VCD** for the marked interval. Interval export starts at zero with the actual state at A and uses B as the exclusive endpoint. Export runs in the background, walks changes in the selected packed or indexed data, and replaces the destination after a successful write. It uses the coarsest VCD time unit that represents the sample period exactly, with rounding to the nearest picosecond when necessary. Channel labels are made unique and VCD-compatible.
+Use **File → Export waveform → VCD…** for the entire capture or **File → Export A–B → VCD…** for the marked interval. Interval export starts at zero with the actual state at A and uses B as the exclusive endpoint. Export runs in the background, walks changes in the selected packed or indexed data, and replaces the destination after a successful write. It uses the coarsest VCD time unit that represents the sample period exactly, with rounding to the nearest picosecond when necessary. Channel labels are made unique and VCD-compatible.
 
 Simulated captures cover sparse inputs, simultaneous transitions, all three packed widths, indexed block boundaries, and corrupted blocks. GTKWave's VCD-to-FST and FST-to-VCD tools preserved the fixture's signals, timing, and final timestamp. The libsigrok 0.5.2 VCD importer also recovered the expected sample rate and all three two-channel samples from the A–B fixture. Export reports progress, preserves an existing destination on cancellation, and rejects timelines beyond the 64-bit timestamp range. [sigrok VCD format](https://sigrok.org/wiki/File_format%3AVcd)
 
@@ -93,7 +93,11 @@ A simulated indexed recording was reopened after deleting its original file and 
 
 Continuous capture shows about a quarter second of recent signals. **Live preview** switches between the recording view and the previous capture. **Freeze preview** holds the displayed waveform while acquisition continues. Shaded bands show activity inside a display bin. The disk writer reuses its existing waveform summaries, publishes at about 10 Hz, and keeps a bounded 512-bin window. The preview mesh is reused between updates.
 
-Replay tests cover short pulses, wraparound, a partial final block, and rendering at a narrow width. When a disk block would take over 50 ms to fill, the acquisition thread publishes a bounded preview from the first USB transfer. Two four-input 5 MS/s hardware smoke tests produced a first preview in 8–21 ms, compared with 231 ms in the previous review. The 16-input 100 MS/s smoke tests reported 11–12 ms. All recordings saved successfully. A 4 GiB synthetic replay maintained a 400 MB/s feed. Live zoom, continuous decoding, and a sustained maximum-rate test on the physical analyzer remain open.
+Replay tests cover short pulses, wraparound, a partial final block, and rendering at a narrow width. When a disk block would take over 50 ms to fill, the acquisition thread publishes a bounded preview from the first USB transfer. Two four-input 5 MS/s hardware smoke tests produced a first preview in 8–21 ms, compared with 231 ms in the previous review. The 16-input 100 MS/s smoke tests reported 11–12 ms. All recordings saved successfully. A 4 GiB synthetic replay maintained a 400 MB/s feed. Continuous decoding and a sustained maximum-rate test on the physical analyzer remain open.
+
+The live and frozen previews zoom with the wheel or pinch and pan by dragging. **Scale → Latest samples** shows the latest 1,024 exact samples. Close zoom retains individual pulses within the latest 8,192 samples, and older regions use the rolling summary. **Fit preview** restores the full live window. [Live preview state](../src/device/continuous/preview.rs) · [Live waveform rendering](../src/waveform/live.rs)
+
+On Apple M1 Pro with Rust 1.99.0 in the development profile, a 4 GiB synthetic replay sustained a 400.0 MB/s feed before and after adding the exact sample tail. File finalization took 6 ms after the last block in both runs. The replay measures the recording pipeline. Run `cargo test --locked --bin silogic profile_continuous_pipeline -- --ignored --nocapture`.
 
 ### 8. Decoder framing and incomplete transfers
 
@@ -115,3 +119,27 @@ decoded capture went from 0.554 to 0.537 ms. Drawing and tessellation made
 
 Run `cargo test --locked -p silogic-capture profile_packet_csv -- --ignored --nocapture`
 and `cargo test --locked --bin silogic profile_screen_drawing -- --ignored --nocapture`.
+
+### 9. Headless capture and conversion
+
+`silogic-cli device list` discovers SLogic16U3 devices, and `silogic-cli capture record` saves a fixed-length capture with a selected sample rate and digital inputs. `capture info` inspects saved files. `capture convert` converts digital captures without launching the desktop app. Output files are published after success and require `--force` to replace an existing file. [Command-line examples](../README.md#command-line)
+
+A physical SLogic16U3 recorded 5,000 samples at 5 MS/s on D0 and D3 through the CLI. Reopening the result confirmed the sample count, input mask, and sample rate.
+
+### 10. Additional raw formats
+
+The desktop and CLI share the waveform exporters. The desktop can export the whole digital capture or the A–B interval. Raw CSV writes sample indexes and time alongside each enabled input. Packed binary and Sigrok export retain physical bit positions. Export reads one block at a time from an indexed recording. [Waveform exporters](../silogic-capture/src/capture/export.rs)
+
+Round-trip tests verify sparse pins, interval boundaries, and quoted channel names. The vendor build of `sigrok-cli` also opened an exported `.sr` session.
+
+### 11. Sigrok hardware and mixed-signal sessions
+
+`silogic-cli device scan` and `capture sigrok` delegate device discovery and fixed-length recording to an installed `sigrok-cli`. The resulting `.sr` session retains analog channels and can be opened directly in the trace viewer. Wider digital sessions also use the trace viewer. Native capture through the desktop's device panel is available for the SLogic16U3. [Command-line examples](../README.md#command-line) · [Sigrok v2 format](https://sigrok.org/wiki/File_format:Sigrok/v2)
+
+The vendor's sigrok driver captured and reopened 5,000 samples at 5 MS/s from a physical SLogic16U3. Analog import was checked with a sigrok-generated session and a mixed-signal fixture. Test fixtures also covered digital pin positions above 16. Physical analog capture and additional analyzer models still need bench validation.
+
+### 12. HDL simulation trace import
+
+Open `.vcd` or `.fst` from the File menu or command line. The trace viewer retains hierarchical names, vector values, irregular timestamps, and `X` and `Z` states. Filter signals by name, zoom around the pointer, pan by dragging, and hover to inspect a value at a tick. The viewer reads both formats through Wellen. [Trace reader](../silogic-capture/src/trace.rs) · [Wellen waveform library](https://docs.rs/wellen/0.25.6/wellen/)
+
+An irregular four-state VCD fixture verifies timestamps, value changes, and hierarchical paths. GTKWave's `vcd2fst` produced an FST with the same signals. The macOS desktop rendered the FST and the mixed-signal session.

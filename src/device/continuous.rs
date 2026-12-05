@@ -199,6 +199,7 @@ fn pipe(
                             fault = Some(error);
                             break;
                         }
+                        live.remember(&buffer.samples);
                         buffer.clear();
                         let _ = recycle.try_send(buffer);
                         true

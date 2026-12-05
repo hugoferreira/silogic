@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [workspace]
-members = ["controls", "silogic-capture", "silogic-signal", "slogic-usb"]
+members = ["controls", "silogic-capture", "silogic-cli", "silogic-signal", "slogic-usb"]
 resolver = "3"
 
 [workspace.package]

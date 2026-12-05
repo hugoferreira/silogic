@@ -25,7 +25,7 @@ fn main() -> std::process::ExitCode {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "SiLogic digital analyzer\nUsage: silogic [capture.silogic|capture.sr|analysis.slsession] [--screenshot file.png]"
+                    "SiLogic digital analyzer\nUsage: silogic [capture.silogic|capture.sr|trace.vcd|trace.fst|analysis.slsession] [--screenshot file.png]"
                 );
                 return std::process::ExitCode::SUCCESS;
             }

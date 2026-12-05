@@ -11,6 +11,8 @@ AND/OR summary hierarchy used for drawing and for skipping regions in search.
 | [src/capture/indexed/space.rs](src/capture/indexed/space.rs) | Disk allocation reporting |
 | [src/capture/timing.rs](src/capture/timing.rs) | Edge, pattern, and pulse search; A–B statistics |
 | [src/capture/vcd.rs](src/capture/vcd.rs) | VCD export with progress and cancellation |
+| [src/capture/export.rs](src/capture/export.rs) | Shared waveform exporters for VCD, Sigrok, raw CSV, and packed binary |
+| [src/trace.rs](src/trace.rs) | HDL, mixed-signal, and wide digital trace import |
 | [src/decode.rs](src/decode.rs), [src/decode/](src/decode/) | Decoder settings, packet filtering, UART, I²C, SPI, and streaming packet CSV export |
 | [src/file.rs](src/file.rs) | Atomic file replacement and positional reads |
 

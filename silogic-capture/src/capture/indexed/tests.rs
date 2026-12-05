@@ -1,6 +1,6 @@
 use super::*;
 use crate::capture;
-use std::io::SeekFrom;
+use std::io::{Cursor, SeekFrom};
 
 #[test]
 fn refuses_unreadable_recording_settings_without_leaving_files() {
@@ -96,7 +96,7 @@ fn invalid_sample_payload_reports_corruption_when_visited() {
 }
 
 #[test]
-fn vcd_matches_memory_and_indexed_captures_across_packed_blocks() {
+fn waveform_exports_match_memory_and_indexed_captures_across_packed_blocks() {
     let root = tempfile::tempdir().unwrap();
     for width in [SampleWidth::Nibble, SampleWidth::Byte, SampleWidth::Word] {
         let rate = 24_000_000;
@@ -135,9 +135,25 @@ fn vcd_matches_memory_and_indexed_captures_across_packed_blocks() {
         let mut expected = Vec::new();
         let mut actual = Vec::new();
         capture::vcd::write(&memory, range.clone(), &[], &mut expected, None).unwrap();
-        capture::vcd::write(&disk, range, &[], &mut actual, None).unwrap();
+        capture::vcd::write(&disk, range.clone(), &[], &mut actual, None).unwrap();
         assert_eq!(actual, expected);
         assert!(String::from_utf8(actual).unwrap().ends_with("#208333\n"));
+        use capture::export::Format;
+        for format in [Format::Csv, Format::Binary, Format::Sigrok] {
+            let mut expected = Cursor::new(Vec::new());
+            let mut actual = Cursor::new(Vec::new());
+            format
+                .write(&memory, range.clone(), &[], &mut expected, None)
+                .unwrap();
+            format
+                .write(&disk, range.clone(), &[], &mut actual, None)
+                .unwrap();
+            assert_eq!(
+                actual.into_inner(),
+                expected.into_inner(),
+                "{format:?} {width:?}"
+            );
+        }
     }
 }
 

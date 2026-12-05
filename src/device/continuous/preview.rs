@@ -1,8 +1,9 @@
 use crate::capture::indexed::TILE;
-use slogic_usb::SampleSlice;
+use slogic_usb::{SampleSlice, Samples};
 use std::collections::VecDeque;
 
 const BINS: usize = 512;
+const TAIL_SAMPLES: usize = 8192;
 
 #[derive(Clone, Copy)]
 pub struct Bin {
@@ -27,6 +28,13 @@ pub struct Preview {
     pub first: usize,
     pub end: usize,
     pub bins: Vec<Bin>,
+    pub tail: Option<Samples>,
+}
+
+fn sample_tail(samples: SampleSlice<'_>) -> Samples {
+    let mut tail = Samples::new(samples.width());
+    tail.append(samples.slice(samples.len().saturating_sub(TAIL_SAMPLES)..samples.len()));
+    tail
 }
 
 pub(super) fn startup(rate: u64, inputs: u16, samples: SampleSlice<'_>) -> Preview {
@@ -54,6 +62,7 @@ pub(super) fn startup(rate: u64, inputs: u16, samples: SampleSlice<'_>) -> Previ
         first: 0,
         end,
         bins,
+        tail: Some(sample_tail(samples.slice(0..end))),
     }
 }
 
@@ -65,6 +74,7 @@ pub(super) struct Rolling {
     end: usize,
     per_bin: usize,
     published: usize,
+    tail: Option<Samples>,
 }
 
 impl Rolling {
@@ -82,7 +92,16 @@ impl Rolling {
             end: 0,
             per_bin,
             published: 0,
+            tail: None,
         }
+    }
+
+    pub(super) fn remember(&mut self, samples: &Samples) {
+        let tail = self
+            .tail
+            .get_or_insert_with(|| Samples::new(samples.width()));
+        tail.clear();
+        tail.append(samples.slice(samples.len().saturating_sub(TAIL_SAMPLES)..samples.len()));
     }
 
     pub(super) fn push(&mut self, count: usize, (high, low): (u16, u16)) {
@@ -114,6 +133,7 @@ impl Rolling {
             first,
             end: self.end,
             bins,
+            tail: self.tail.clone(),
         })
     }
 }
@@ -121,6 +141,33 @@ impl Rolling {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::waveform::LiveDrawing;
+    use eframe::egui::{self, Mesh, Pos2, Rect, Shape, vec2};
+    use std::sync::Arc;
+
+    fn draw_preview(
+        ctx: &egui::Context,
+        drawing: &mut LiveDrawing,
+        preview: &Arc<Preview>,
+    ) -> Arc<Mesh> {
+        let bounds = Rect::from_min_size(Pos2::ZERO, vec2(560.0, 330.0));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(bounds),
+                ..Default::default()
+            },
+            |ui| drawing.draw(ui, bounds, Some(preview), None),
+        );
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .find_map(|shape| match shape.shape {
+                Shape::Mesh(mesh) => Some(mesh),
+                _ => None,
+            })
+            .unwrap()
+    }
 
     #[test]
     fn rolling_preview_preserves_pulses_and_drops_only_old_bins() {
@@ -144,11 +191,26 @@ mod tests {
     }
 
     #[test]
-    fn live_view_draws_stable_levels_and_activity_at_narrow_width() {
-        use crate::waveform::LiveDrawing;
-        use eframe::egui::{self, Pos2, Rect, Shape, vec2};
-        use std::sync::Arc;
+    fn the_live_snapshot_preserves_exact_samples_at_its_latest_end() {
+        let data: Samples = (0..(TAIL_SAMPLES + 5))
+            .map(|n| (n % 16) as u16)
+            .collect::<Vec<_>>()
+            .into();
+        let mut live = Rolling::new(20_000_000, 15);
+        for index in (0..data.len()).step_by(TILE) {
+            live.push(TILE.min(data.len() - index), (15, 0));
+        }
+        live.remember(&data);
+        let snapshot = live.snapshot().unwrap();
+        let tail = snapshot.tail.unwrap();
+        assert_eq!(snapshot.end, data.len());
+        assert_eq!(tail.len(), TAIL_SAMPLES);
+        assert_eq!(tail.value(0), 5);
+        assert_eq!(tail.value(tail.len() - 1), data.value(data.len() - 1));
+    }
 
+    #[test]
+    fn live_view_draws_stable_levels_and_activity_at_narrow_width() {
         let mut live = Rolling::new(1_000_000, 3);
         live.push(TILE, (0, 0));
         live.push(TILE, (1, 1));
@@ -156,28 +218,39 @@ mod tests {
         let preview = Arc::new(live.snapshot().unwrap());
         let mut drawing = LiveDrawing::default();
         let ctx = egui::Context::default();
-        let bounds = Rect::from_min_size(Pos2::ZERO, vec2(560.0, 330.0));
-        let mut draw = || {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(bounds),
-                    ..Default::default()
-                },
-                |ui| drawing.draw(ui, bounds, Some(&preview), None),
-            );
-            output.textures_delta.clear();
-            output
-                .shapes
-                .into_iter()
-                .find_map(|shape| match shape.shape {
-                    Shape::Mesh(mesh) => Some(mesh),
-                    _ => None,
-                })
-                .unwrap()
-        };
-        let first = draw();
+        let first = draw_preview(&ctx, &mut drawing, &preview);
         assert!(first.vertices.len() >= 16);
         assert!(first.vertices.iter().any(|vertex| vertex.color.a() < 255));
-        assert!(Arc::ptr_eq(&first, &draw()));
+        assert!(Arc::ptr_eq(
+            &first,
+            &draw_preview(&ctx, &mut drawing, &preview)
+        ));
+    }
+
+    #[test]
+    fn latest_samples_zoom_shows_a_pulse_hidden_by_the_summary_bin() {
+        let mut samples = vec![0; 4096];
+        samples[4090] = 1;
+        let samples = Samples::from(samples);
+        let mut live = Rolling::new(20_000_000, 1);
+        for index in (0..samples.len()).step_by(TILE) {
+            live.push(TILE, (u16::from(index + TILE == samples.len()), 0));
+        }
+        live.remember(&samples);
+        let preview = Arc::new(live.snapshot().unwrap());
+        let mut drawing = LiveDrawing::default();
+        let ctx = egui::Context::default();
+        let overview = draw_preview(&ctx, &mut drawing, &preview);
+        assert!(
+            overview
+                .vertices
+                .iter()
+                .any(|vertex| vertex.color.a() < 255)
+        );
+        drawing.latest();
+        let zoomed = draw_preview(&ctx, &mut drawing, &preview);
+        assert!(!Arc::ptr_eq(&overview, &zoomed));
+        assert!(zoomed.vertices.iter().all(|vertex| vertex.color.a() == 255));
+        assert!(zoomed.vertices.len() >= 12);
     }
 }

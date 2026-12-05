@@ -1,3 +1,4 @@
+pub mod export;
 pub mod indexed;
 pub mod timing;
 pub mod vcd;
@@ -240,6 +241,28 @@ impl Capture {
             Data::Disk(recording) => recording.visit_blocks(range.clone(), block),
         }?;
         checkpoint(range.end)
+    }
+
+    fn visit_samples(
+        &self,
+        range: Range<usize>,
+        mut visit: impl FnMut(usize, SampleSlice<'_>) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let mut block = |base, samples: &Samples, _: &Summaries<BLOCK>| {
+            let first = range.start.saturating_sub(base);
+            let end = (range.end - base).min(samples.len());
+            for start in (first..end).step_by(16_384) {
+                visit(
+                    base + start,
+                    samples.slice(start..(start + 16_384).min(end)),
+                )?;
+            }
+            Ok(())
+        };
+        match &self.data {
+            Data::Memory { samples, summaries } => block(0, samples, summaries),
+            Data::Disk(recording) => recording.visit_blocks(range.clone(), block),
+        }
     }
 
     pub fn overview_activity(&self, start: usize, end: usize) -> u16 {
@@ -554,7 +577,7 @@ pub fn open(path: &Path) -> Result<Arc<Capture>, String> {
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("sr"))
     {
-        read_sigrok(file, filename)?
+        read_sigrok(file, filename, false)?
     } else {
         let size = file.metadata().map_err(|e| e.to_string())?.len();
         open_native(file, filename, 0..size).map_err(|e| e.to_string())?
@@ -692,9 +715,9 @@ fn read_payload(mut reader: impl Read, size: usize, check_crc: bool) -> std::io:
     Ok(bytes)
 }
 
-fn read_sigrok(file: File, title: String) -> Result<Capture, String> {
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|e| format!("Cannot open Sigrok capture: {e}"))?;
+pub(crate) fn sigrok_fields(
+    archive: &mut zip::ZipArchive<File>,
+) -> Result<std::collections::HashMap<String, String>, String> {
     let mut metadata = String::new();
     archive
         .by_name("metadata")
@@ -710,15 +733,77 @@ fn read_sigrok(file: File, title: String) -> Result<Capture, String> {
             first_device = line.starts_with("[device ");
             devices += usize::from(first_device);
         } else if first_device && let Some((key, value)) = line.split_once('=') {
-            fields.insert(key.trim(), value.trim());
+            fields.insert(key.trim().to_owned(), value.trim().to_owned());
         }
     }
     if devices != 1 {
         return Err("Choose a capture with one digital device.".into());
     }
-    let field = |key| fields.get(key).copied().unwrap_or_default();
-    let rate =
-        parse_rate(field("samplerate")).ok_or("The capture has no supported sample rate.")?;
+    Ok(fields)
+}
+
+pub(crate) fn sigrok_chunks(archive: &zip::ZipArchive<File>, prefix: &str) -> Vec<(u64, String)> {
+    let mut chunks: Vec<_> = archive
+        .file_names()
+        .filter_map(|file| {
+            if file == prefix {
+                Some((0, file.to_owned()))
+            } else {
+                Some((
+                    file.strip_prefix(prefix)?
+                        .strip_prefix('-')?
+                        .parse::<u64>()
+                        .ok()?,
+                    file.to_owned(),
+                ))
+            }
+        })
+        .collect();
+    chunks.sort_unstable();
+    chunks
+}
+
+pub(crate) fn sigrok_label(value: &str) -> String {
+    let mut name = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            name.push(ch);
+            continue;
+        }
+        let escaped = match chars.next() {
+            Some('s') => ' ',
+            Some('n') => '\n',
+            Some('r') => '\r',
+            Some('t') => '\t',
+            Some('\\') | None => '\\',
+            Some(ch) => {
+                name.push('\\');
+                ch
+            }
+        };
+        name.push(escaped);
+    }
+    name
+}
+
+pub(crate) fn read_sigrok(file: File, title: String, allow_mixed: bool) -> Result<Capture, String> {
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("Cannot open Sigrok capture: {e}"))?;
+    let fields = sigrok_fields(&mut archive)?;
+    let field = |key| fields.get(key).map(String::as_str).unwrap_or_default();
+    if !allow_mixed
+        && fields
+            .get("total analog")
+            .is_some_and(|value| value.parse::<usize>().ok() != Some(0))
+    {
+        return Err(
+            "This Sigrok session contains analog channels. Open it in the trace viewer.".into(),
+        );
+    }
+    let rate = parse_rate(field("samplerate"))
+        .filter(|rate| NATIVE_SAMPLE_RATES.contains(rate))
+        .ok_or("The capture has no supported sample rate.")?;
     let channels = field("total probes")
         .parse::<usize>()
         .ok()
@@ -738,10 +823,10 @@ fn read_sigrok(file: File, title: String) -> Result<Capture, String> {
     let names = (0..channels)
         .map(|pin| {
             let probe = format!("probe{}", pin + 1);
-            if let Some(&label) = fields.get(probe.as_str()) {
+            if let Some(label) = fields.get(probe.as_str()) {
                 declared |= 1 << pin;
                 if !label.is_empty() && label.parse::<usize>().ok() != Some(pin) {
-                    return label.to_owned();
+                    return sigrok_label(label);
                 }
             }
             format!("D{pin}")
@@ -750,23 +835,7 @@ fn read_sigrok(file: File, title: String) -> Result<Capture, String> {
     if declared & !encoded_channels != 0 {
         return Err("Sigrok sample width cannot represent the recorded digital inputs.".into());
     }
-    let mut chunks: Vec<_> = archive
-        .file_names()
-        .filter_map(|file| {
-            if file == prefix {
-                Some((0, file.to_owned()))
-            } else {
-                Some((
-                    file.strip_prefix(prefix)?
-                        .strip_prefix('-')?
-                        .parse::<u64>()
-                        .ok()?,
-                    file.to_owned(),
-                ))
-            }
-        })
-        .collect();
-    chunks.sort_unstable();
+    let chunks = sigrok_chunks(&archive, prefix);
     let mut samples = Samples::new(if unit == 1 {
         SampleWidth::Byte
     } else {
@@ -821,7 +890,7 @@ fn read_samples(mut reader: impl Read, limit: usize, samples: &mut Samples) -> s
     Ok(())
 }
 
-fn parse_rate(value: &str) -> Option<u64> {
+pub(crate) fn parse_rate(value: &str) -> Option<u64> {
     let value = value.trim().to_ascii_lowercase();
     let value = value.strip_suffix("hz").unwrap_or(&value).trim_end();
     let (number, multiplier) = match value.chars().last()? {
@@ -831,7 +900,7 @@ fn parse_rate(value: &str) -> Option<u64> {
         _ => (value, 1.0),
     };
     let rate = number.trim().parse::<f64>().ok()? * multiplier;
-    (1.0..=800_000_000.0).contains(&rate).then_some(rate as u64)
+    (rate >= 1.0 && rate < u64::MAX as f64).then_some(rate as u64)
 }
 
 pub fn demo() -> Arc<Capture> {

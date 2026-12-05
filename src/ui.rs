@@ -4,11 +4,12 @@ mod device_panel;
 #[cfg(test)]
 mod frame_profile;
 mod packets;
+mod trace_view;
 mod wave_tools;
 mod window;
 
 use crate::{
-    capture::{self, Capture},
+    capture::{self, Capture, export},
     decode::{self, Decoder, Event, Parity, Protocol},
     device::{CaptureError, Device, Phase},
     library::Library,
@@ -54,7 +55,8 @@ enum Message {
     CapturePhase(Phase),
     Decode(u64, Result<(Vec<Event>, bool), String>),
     Saved(Result<String, String>),
-    VcdExported(Result<bool, String>),
+    TraceOpened(Box<silogic_capture::trace::Trace>),
+    WaveformExported(export::Format, Result<bool, String>),
     PacketsExported(Result<String, String>),
     WaveResult(wave_tools::Completed),
     Compared(Result<Box<analysis::Comparison>, String>),
@@ -91,7 +93,7 @@ pub struct App {
     usb_watch: Option<slogic_usb::DiscoveryWatch>,
     usb_watch_error: Option<String>,
     capture_job: CaptureJob,
-    exporting_vcd: Option<Arc<capture::vcd::ExportProgress>>,
+    exporting_waveform: Option<(export::Format, Arc<export::ExportProgress>)>,
     packet_export: Option<Arc<AtomicBool>>,
     wave_tools: wave_tools::Tools,
     layout_open: bool,
@@ -100,6 +102,7 @@ pub struct App {
     show_live: bool,
     reuse_live_labels: bool,
     live_drawing: waveform::LiveDrawing,
+    trace_view: Option<trace_view::TraceView>,
     frozen_preview: Option<Arc<crate::device::continuous::Preview>>,
     close_after_recording: bool,
     status: String,
@@ -170,7 +173,7 @@ impl App {
             usb_watch: None,
             usb_watch_error: None,
             capture_job: CaptureJob::Idle,
-            exporting_vcd: None,
+            exporting_waveform: None,
             packet_export: None,
             wave_tools: wave_tools::Tools::default(),
             layout_open: false,
@@ -179,6 +182,7 @@ impl App {
             show_live: true,
             reuse_live_labels: false,
             live_drawing: waveform::LiveDrawing::default(),
+            trace_view: None,
             frozen_preview: None,
             close_after_recording: false,
             status: "Example capture".into(),
@@ -291,16 +295,22 @@ impl App {
                 }
                 Message::CapturePhase(phase) => self.update_capture_phase(phase),
                 Message::Capture(result) => self.finish_capture(ctx, result),
+                Message::TraceOpened(trace) => {
+                    self.capture_job = CaptureJob::Idle;
+                    self.trace_view = Some(trace_view::TraceView::new(*trace));
+                    self.report("Trace opened", false);
+                }
                 Message::Saved(result) => match result {
                     Ok(status) => self.report(status, false),
                     Err(error) => self.report(error, true),
                 },
-                Message::VcdExported(result) => {
-                    self.exporting_vcd = None;
+                Message::WaveformExported(format, result) => {
+                    self.exporting_waveform = None;
+                    let label = format.label();
                     match result {
-                        Ok(true) => self.report("VCD waveform exported", false),
-                        Ok(false) => self.report("VCD export cancelled", false),
-                        Err(error) => self.report(format!("VCD export failed. {error}"), true),
+                        Ok(true) => self.report(format!("{label} waveform exported"), false),
+                        Ok(false) => self.report(format!("{label} export cancelled"), false),
+                        Err(error) => self.report(format!("{label} export failed. {error}"), true),
                     }
                 }
                 Message::PacketsExported(result) => {
@@ -374,37 +384,34 @@ impl App {
                         ui.close();
                         self.save_capture(&ctx);
                     }
-                    if let Some(progress) = &self.exporting_vcd {
+                    if let Some((_, progress)) = &self.exporting_waveform {
                         if ui
-                            .add_enabled(!progress.cancelled(), Command::new("Cancel VCD export"))
+                            .add_enabled(
+                                !progress.cancelled(),
+                                Command::new("Cancel waveform export"),
+                            )
                             .clicked()
                         {
                             progress.cancel();
                             ui.close();
                         }
                     } else {
-                        if ui
-                            .add(
-                                Command::new("Export waveform as VCD…")
-                                    .icon(Icon::Download)
-                                    .appearance(Appearance::Quiet),
-                            )
-                            .clicked()
+                        let scopes = [
+                            ("Export waveform", Some(0..self.capture.len())),
+                            ("Export A–B", self.nav.marker_range()),
+                        ];
+                        for (label, range) in scopes
+                            .into_iter()
+                            .filter_map(|(label, range)| range.map(|range| (label, range)))
                         {
-                            ui.close();
-                            self.export_vcd(&ctx, 0..self.capture.len());
-                        }
-                        if let Some(range) = self.nav.marker_range()
-                            && ui
-                                .add(
-                                    Command::new("Export A–B as VCD…")
-                                        .icon(Icon::Download)
-                                        .appearance(Appearance::Quiet),
-                                )
-                                .clicked()
-                        {
-                            ui.close();
-                            self.export_vcd(&ctx, range);
+                            ui.menu_button(label, |ui| {
+                                for format in export::Format::ALL {
+                                    if ui.button(format!("{}…", format.label())).clicked() {
+                                        ui.close_kind(egui::UiKind::Menu);
+                                        self.export_waveform(&ctx, range.clone(), format);
+                                    }
+                                }
+                            });
                         }
                     }
                     ui.separator();
@@ -565,11 +572,17 @@ impl App {
                         {
                             self.toggle_preview_freeze();
                         }
-                        ui.label(if self.frozen_preview.is_some() {
-                            "Preview frozen"
-                        } else {
-                            "Live preview"
+                        ui.menu_button("Scale", |ui| {
+                            if ui.button("Fit preview").clicked() {
+                                self.live_drawing.fit();
+                                ui.close();
+                            }
+                            if ui.button("Latest samples").clicked() {
+                                self.live_drawing.latest();
+                                ui.close();
+                            }
                         })
+                        .response
                         .on_hover_text(self.preview_status());
                         return;
                     }
@@ -1174,15 +1187,20 @@ impl App {
                     ui.painter().circle_filled(dot.center(), 2.6, tint);
 
                     if !self.recording_footer(ui) {
-                        let exporting = self.exporting_vcd.as_ref().map(|progress| {
-                            ui.ctx()
-                                .request_repaint_after(std::time::Duration::from_millis(100));
-                            if progress.cancelled() {
-                                "Cancelling VCD export…".to_owned()
-                            } else {
-                                format!("Exporting VCD waveform · {}%", progress.percent().min(99))
-                            }
-                        });
+                        let exporting =
+                            self.exporting_waveform.as_ref().map(|(format, progress)| {
+                                ui.ctx()
+                                    .request_repaint_after(std::time::Duration::from_millis(100));
+                                if progress.cancelled() {
+                                    "Cancelling waveform export…".to_owned()
+                                } else {
+                                    format!(
+                                        "Exporting {} waveform · {}%",
+                                        format.label(),
+                                        progress.percent().min(99)
+                                    )
+                                }
+                            });
                         let status = read_error.as_deref().unwrap_or_else(|| {
                             if let Some(status) = exporting.as_deref() {
                                 status
@@ -1382,7 +1400,9 @@ impl eframe::App for App {
             self.toggle_capture(&ctx);
         }
         self.receive(&ctx);
-        self.shortcuts(&ctx);
+        if self.trace_view.is_none() {
+            self.shortcuts(&ctx);
+        }
         self.nav.tick(ctx.input(|input| input.time));
         let dropped =
             ctx.input(|input| input.raw.dropped_files.first().map(|f| f.path().to_owned()));
@@ -1393,8 +1413,20 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BACKGROUND))
             .show(ui, |ui| {
-                self.window_toolbar(ui);
-                self.workspace(ui);
+                if let Some(trace) = &mut self.trace_view {
+                    let action = Frame::new()
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| trace.show(ui, self.window_buttons))
+                        .inner;
+                    match action {
+                        Some(trace_view::Action::Back) => self.trace_view = None,
+                        Some(trace_view::Action::Open) => self.choose_file(&ctx),
+                        None => {}
+                    }
+                } else {
+                    self.window_toolbar(ui);
+                    self.workspace(ui);
+                }
             });
         #[cfg(not(target_os = "macos"))]
         window::resize_edges(ui);

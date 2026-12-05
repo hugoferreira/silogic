@@ -295,6 +295,10 @@ pub struct SampleSlice<'a> {
 }
 
 impl<'a> SampleSlice<'a> {
+    pub fn width(self) -> SampleWidth {
+        self.width
+    }
+
     pub fn from_bytes(width: SampleWidth, bytes: &'a [u8]) -> Option<Self> {
         let len = match width {
             SampleWidth::Nibble => bytes.len() * 2,

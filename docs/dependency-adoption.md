@@ -5,6 +5,15 @@ Measurements use the app’s development profile on an Apple M1 Pro with Rust
 tessellation. Each run samples 240 frames per workload after 40 warm-up frames.
 The shared-controls table reports the median of three runs’ p95 frame times.
 
+## Headless CLI and trace import
+
+`clap` supplies the command tree and argument validation in `silogic-cli`.
+`wellen` reads VCD and FST into the trace viewer, which is separate from
+recording, indexing, and native waveform rendering. The headless capture crate
+builds without GUI or USB dependencies. Both HDL formats were exercised
+through the CLI, and the desktop rendered an FST made with GTKWave's
+`vcd2fst`. [Command-line contract](../README.md#command-line) · [Wellen documentation](https://docs.rs/wellen/0.25.6/wellen/)
+
 ## Shared Logicraft controls
 
 SiLogic now pins a shared Git revision with the neutral palette feature. The
