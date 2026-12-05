@@ -70,9 +70,20 @@ cargo run --locked -- path/to/capture.silogic
 
 ## Development
 
+Always build with `--locked` to use the pinned dependencies. All three checks
+must pass locally before a change is done. The project has no CI.
+
 ```sh
 cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked
+cargo fmt --all --check
 ```
+
+- Keep comments rare and use them to explain constraints the code cannot show.
+- Keep tests in inline `#[cfg(test)]` modules and give tests names that describe
+  their behavior in full sentences.
+- Write imperative commit subjects that describe the user-visible outcome. Use
+  `Trigger captures on matching SPI words` as a model and omit type prefixes.
 
 See the [implementation milestones](docs/feature-gaps.md#implementation-milestones),
 [recording and rendering notes](MECHANICS.md), and
