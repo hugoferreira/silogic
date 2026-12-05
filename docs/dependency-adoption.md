@@ -25,3 +25,22 @@ Mach-O code section changed from 12,962,556 to 12,962,300 bytes. SiLogic removed
 
 Run `cargo test --locked --bin silogic profile_screen_drawing -- --ignored --nocapture`
 and `cargo run --locked -- --screenshot /tmp/silogic.png` to repeat.
+
+## Packet CSV
+
+The benchmark decodes a synthetic SPI capture and writes to a buffered sink.
+The two-decoder case includes the real temporary-file spool and chronological
+merge. Figures are medians of five runs. The app’s development profile
+optimizes the CSV crates. Initial unoptimized runs took 153.66 and 328.91 ms.
+
+| Uncapped export | Manual writer | CSV crate |
+| --- | ---: | ---: |
+| One decoder, 250,000 packets | 74.33 ms | 70.51 ms |
+| Two decoders, 500,000 packets | 181.67 ms | 173.25 ms |
+
+Headers, field values, 12-place timestamps, LF line endings, stable ordering,
+and cancellation were verified. The writer quotes fields when required by
+CSV. Plain values and details may now appear without quotes. The merge still
+buffers one encoded row at a time and stages the final export atomically.
+
+Run `cargo test --locked --bin silogic profile_packet_csv -- --ignored --nocapture`.

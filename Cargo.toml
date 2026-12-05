@@ -16,6 +16,12 @@ opt-level = 3
 [profile.dev.package.crc32fast]
 opt-level = 3
 
+[profile.dev.package.csv]
+opt-level = 2
+
+[profile.dev.package.csv-core]
+opt-level = 2
+
 [profile.dev.package.egui]
 opt-level = 2
 
@@ -27,6 +33,7 @@ opt-level = 3
 
 [dependencies]
 crc32fast = "=1.5.5"
+csv = "1.4"
 slogic-usb = { path = "slogic-usb" }
 silogic-controls = { path = "controls" }
 eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }

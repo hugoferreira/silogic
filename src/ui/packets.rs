@@ -1,6 +1,6 @@
 use super::{App, Message, protocol_color};
 use crate::{
-    decode::{self, Event, Protocol, Scope},
+    decode::{self, Protocol, Scope},
     library, waveform,
 };
 use eframe::egui::{
@@ -11,7 +11,7 @@ use silogic_controls::{
     theme::{ACCENT, ERROR, HOVER, LINE, MUTED, PANE_GAP, RAISED, SELECTED, SURFACE, TEXT},
 };
 use std::{
-    io::{BufWriter, Write},
+    io::BufWriter,
     path::Path,
     sync::{
         Arc,
@@ -35,7 +35,7 @@ impl App {
             self.worker(ctx, move || {
                 Message::Saved(
                     library::write_atomic(&path, |file| {
-                        export(file, rate, &rows).map_err(|err| err.to_string())
+                        decode::csv::displayed(file, rate, &rows).map_err(|err| err.to_string())
                     })
                     .map(|()| "Decoded data exported".into()),
                 )
@@ -361,13 +361,4 @@ impl App {
             }
         });
     }
-}
-
-fn export(file: &mut std::fs::File, rate: u64, rows: &[Event]) -> std::io::Result<()> {
-    let mut output = BufWriter::new(file);
-    writeln!(output, "Start (s),End (s),Protocol,Value,Details")?;
-    for row in rows {
-        decode::csv::row(&mut output, rate, row, false)?;
-    }
-    output.flush()
 }
