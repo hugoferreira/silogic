@@ -3,6 +3,8 @@
 SiLogic is a Rust desktop logic analyzer for the Sipeed SLogic16U3. Capture
 digital signals, measure timing, and decode UART, I²C, and SPI traffic.
 
+[Project website](https://hugoferreira.github.io/silogic/)
+
 ![SiLogic showing the built-in capture, decoded packets, and a connected SLogic16U3](docs/silogic.png)
 
 ## Run from source
