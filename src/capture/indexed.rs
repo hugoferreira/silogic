@@ -1,10 +1,14 @@
 use slogic_usb::{SampleWidth, Samples};
 use std::{
     fs::File,
-    io::{self, Read, Seek, Write},
+    io::{self, Seek, Write},
     ops::Range,
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
+};
+use zerocopy::{
+    FromBytes, FromZeros, Immutable, IntoBytes, KnownLayout, Unaligned,
+    byteorder::little_endian::{U16, U32, U64},
 };
 
 use super::{BLOCK, SampleQuery, Summaries, Summary, channel_mask, combine};
@@ -16,7 +20,7 @@ pub(super) const MAGIC: [u8; 8] = *b"SILOGIC4";
 pub(crate) const CHUNK_BYTES: usize = 512 * 1024;
 pub(crate) const TILE: usize = 1024;
 const CACHE_BLOCKS: usize = 12;
-const HEADER_BYTES: u64 = 36;
+const HEADER_BYTES: u64 = size_of::<RecordingHeader>() as u64;
 const COMPRESSED: u32 = 1 << 31;
 
 pub(crate) fn chunk_samples(width: SampleWidth) -> usize {
@@ -25,8 +29,43 @@ pub(crate) fn chunk_samples(width: SampleWidth) -> usize {
 
 // A page commits up to 64 MiB of wire data; only one page's index is buffered.
 const INDEX_BLOCKS: usize = 128;
-const PAGE_HEADER: usize = 32;
+const PAGE_HEADER: u64 = size_of::<PageHeader>() as u64;
 const INDEX_RESERVE: usize = 64 * 1024;
+
+#[derive(FromBytes, IntoBytes, Immutable, Unaligned)]
+#[repr(C)]
+struct RecordingHeader {
+    magic: [u8; 8],
+    rate: U64,
+    samples: U64,
+    last_page: U64,
+    enabled: U16,
+    width: u8,
+    interrupted: u8,
+}
+
+#[derive(FromBytes, IntoBytes, Immutable, Unaligned)]
+#[repr(C)]
+struct PageHeader {
+    previous_page: U64,
+    first_data: U64,
+    first_sample: U64,
+    compressed_bytes: U32,
+    checksum: U32,
+}
+
+#[derive(FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned)]
+#[repr(C)]
+struct BlockEntry {
+    size_flags: U32,
+    checksum: U32,
+}
+
+const _: () = {
+    assert!(HEADER_BYTES == 36);
+    assert!(PAGE_HEADER == 32);
+    assert!(size_of::<BlockEntry>() == 8);
+};
 
 pub(crate) struct Writer {
     file: tempfile::NamedTempFile,
@@ -126,14 +165,15 @@ impl Writer {
             .checked_add(samples.len())
             .ok_or_else(|| invalid("Recording is too large for this platform"))?;
         self.file.write_all(payload)?;
-        self.entries
-            .extend_from_slice(&(payload.len() as u32 | flag).to_le_bytes());
-        self.entries
-            .extend_from_slice(&crc32fast::hash(raw).to_le_bytes());
+        let entry = BlockEntry {
+            size_flags: (payload.len() as u32 | flag).into(),
+            checksum: crc32fast::hash(raw).into(),
+        };
+        self.entries.extend_from_slice(entry.as_bytes());
         let mut remaining = samples.len();
         samples.for_each_block_summary::<TILE>(|(high, low)| {
-            self.entries.extend_from_slice(&high.to_le_bytes());
-            self.entries.extend_from_slice(&low.to_le_bytes());
+            self.entries
+                .extend_from_slice([U16::new(high), U16::new(low)].as_bytes());
             let count = remaining.min(TILE);
             remaining -= count;
             visit(count, (high, low));
@@ -158,15 +198,16 @@ impl Writer {
             .reserve(zstd::zstd_safe::compress_bound(self.entries.len()));
         self.compressor
             .compress_to_buffer(&self.entries, &mut self.encoded)?;
-        let mut header = [0; PAGE_HEADER];
-        header[..8].copy_from_slice(&self.checkpoint.page.to_le_bytes());
-        header[8..16].copy_from_slice(&self.checkpoint.end.to_le_bytes());
-        header[16..24].copy_from_slice(&(self.checkpoint.samples as u64).to_le_bytes());
-        header[24..28].copy_from_slice(&(self.encoded.len() as u32).to_le_bytes());
-        header[28..32].copy_from_slice(&crc32fast::hash(&self.entries).to_le_bytes());
-        self.file.write_all(&header)?;
+        let header = PageHeader {
+            previous_page: self.checkpoint.page.into(),
+            first_data: self.checkpoint.end.into(),
+            first_sample: (self.checkpoint.samples as u64).into(),
+            compressed_bytes: (self.encoded.len() as u32).into(),
+            checksum: crc32fast::hash(&self.entries).into(),
+        };
+        self.file.write_all(header.as_bytes())?;
         self.file.write_all(&self.encoded)?;
-        let end = self.offset + PAGE_HEADER as u64 + self.encoded.len() as u64;
+        let end = self.offset + PAGE_HEADER + self.encoded.len() as u64;
         self.checkpoint = Checkpoint {
             page: self.offset,
             end,
@@ -221,15 +262,16 @@ impl Writer {
             self.count = self.checkpoint.samples;
         }
         self.file.rewind()?;
-        let mut header = [0; HEADER_BYTES as usize];
-        header[..8].copy_from_slice(&MAGIC);
-        header[8..16].copy_from_slice(&self.rate.to_le_bytes());
-        header[16..24].copy_from_slice(&(self.checkpoint.samples as u64).to_le_bytes());
-        header[24..32].copy_from_slice(&self.checkpoint.page.to_le_bytes());
-        header[32..34].copy_from_slice(&self.enabled.to_le_bytes());
-        header[34] = self.width as u8;
-        header[35] = u8::from(interrupted || fault.is_some());
-        self.file.write_all(&header)?;
+        let header = RecordingHeader {
+            magic: MAGIC,
+            rate: self.rate.into(),
+            samples: (self.checkpoint.samples as u64).into(),
+            last_page: self.checkpoint.page.into(),
+            enabled: self.enabled.into(),
+            width: self.width as u8,
+            interrupted: u8::from(interrupted || fault.is_some()),
+        };
+        self.file.write_all(header.as_bytes())?;
         report(self.usage());
         self.file.as_file().sync_data()?;
         Ok((Some(self.file), fault))
@@ -277,17 +319,16 @@ impl Recording {
         if file_len < HEADER_BYTES {
             return Err(invalid("Incomplete recording header"));
         }
-        let mut header = [0; HEADER_BYTES as usize];
-        file.read_exact(&mut header)?;
-        let rate = u64::from_le_bytes(header[8..16].try_into().unwrap());
-        let count = usize::try_from(u64::from_le_bytes(header[16..24].try_into().unwrap()))
+        let header = RecordingHeader::read_from_io(&mut file)?;
+        let rate = header.rate.get();
+        let count = usize::try_from(header.samples.get())
             .map_err(|_| invalid("Recording is too large for this platform"))?;
-        let index_offset = u64::from_le_bytes(header[24..32].try_into().unwrap());
-        let enabled = u16::from_le_bytes(header[32..34].try_into().unwrap());
-        let width = SampleWidth::from_bits(header[34])
+        let index_offset = header.last_page.get();
+        let enabled = header.enabled.get();
+        let width = SampleWidth::from_bits(header.width)
             .ok_or_else(|| invalid("Invalid recording sample width"))?;
-        if header[..8] != MAGIC
-            || header[35] & !1 != 0
+        if header.magic != MAGIC
+            || header.interrupted & !1 != 0
             || !(1..=800_000_000).contains(&rate)
             || count == 0
             || !(HEADER_BYTES..file_len).contains(&index_offset)
@@ -306,7 +347,7 @@ impl Recording {
             count,
             blocks,
             summaries,
-            interrupted: header[35] != 0,
+            interrupted: header.interrupted != 0,
         };
         Ok((Self::reader(Arc::new(source))?, rate, enabled))
     }
@@ -597,23 +638,22 @@ fn read_index(
     let mut end_offset = file_len;
     let mut end_sample = count;
     while index != 0 {
-        let mut header = [0; PAGE_HEADER];
-        if index < HEADER_BYTES || end_offset.saturating_sub(index) <= PAGE_HEADER as u64 {
+        if index < HEADER_BYTES || end_offset.saturating_sub(index) <= PAGE_HEADER {
             return Err(invalid("Invalid index page offset"));
         }
-        read_at(file, &mut header, base + index)?;
-        let previous = u64::from_le_bytes(header[..8].try_into().unwrap());
-        let first_data = u64::from_le_bytes(header[8..16].try_into().unwrap());
-        let first_sample = usize::try_from(u64::from_le_bytes(header[16..24].try_into().unwrap()))
+        let mut header = PageHeader::new_zeroed();
+        read_at(file, header.as_mut_bytes(), base + index)?;
+        let previous = header.previous_page.get();
+        let first_data = header.first_data.get();
+        let first_sample = usize::try_from(header.first_sample.get())
             .map_err(|_| invalid("Invalid index page sample count"))?;
-        let size = u32::from_le_bytes(header[24..28].try_into().unwrap()) as usize;
-        let crc = u32::from_le_bytes(header[28..].try_into().unwrap());
+        let size = header.compressed_bytes.get() as usize;
         if first_data < HEADER_BYTES
             || first_data >= index
             || first_sample >= end_sample
             || !first_sample.is_multiple_of(per_block)
             || end_sample - first_sample > INDEX_BLOCKS * per_block
-            || size as u64 != end_offset - index - PAGE_HEADER as u64
+            || size as u64 != end_offset - index - PAGE_HEADER
             || (previous == 0 && (first_data != HEADER_BYTES || first_sample != 0))
             || (previous != 0 && (previous >= first_data || first_sample == 0))
         {
@@ -624,7 +664,7 @@ fn read_index(
             first_data,
             samples: end_sample - first_sample,
             size,
-            crc,
+            crc: header.checksum.get(),
         });
         end_sample = first_sample;
         end_offset = first_data;
@@ -638,12 +678,13 @@ fn read_index(
     let mut decoder = zstd::bulk::Decompressor::new()?;
     decoder.set_parameter(zstd::zstd_safe::DParameter::WindowLogMax(20))?;
     for page in pages.into_iter().rev() {
-        let entries_size = page.samples.div_ceil(per_block) * 8 + page.samples.div_ceil(TILE) * 4;
+        let entries_size = page.samples.div_ceil(per_block) * size_of::<BlockEntry>()
+            + page.samples.div_ceil(TILE) * size_of::<[U16; 2]>();
         if page.size > zstd::zstd_safe::compress_bound(entries_size) {
             return Err(invalid("Invalid compressed index size"));
         }
         encoded.resize(page.size, 0);
-        read_at(file, &mut encoded, base + page.index + PAGE_HEADER as u64)?;
+        read_at(file, &mut encoded, base + page.index + PAGE_HEADER)?;
         entries.resize(entries_size, 0);
         let size = decoder.decompress_to_buffer(&encoded, &mut entries)?;
         if size != entries_size || crc32fast::hash(&entries) != page.crc {
@@ -653,10 +694,13 @@ fn read_index(
         let mut entries = entries.as_slice();
         for start in (0..page.samples).step_by(per_block) {
             let samples = per_block.min(page.samples - start);
-            let (entry, rest) = entries.split_at(8 + samples.div_ceil(TILE) * 4);
+            let (entry, rest) = BlockEntry::ref_from_prefix(entries)
+                .map_err(|_| invalid("Missing recording block entry"))?;
+            let (summaries, rest) =
+                <[[U16; 2]]>::ref_from_prefix_with_elems(rest, samples.div_ceil(TILE))
+                    .map_err(|_| invalid("Missing waveform summaries"))?;
             entries = rest;
-            let flags = u32::from_le_bytes(entry[..4].try_into().unwrap());
-            let crc = u32::from_le_bytes(entry[4..8].try_into().unwrap());
+            let flags = entry.size_flags.get();
             let size = (flags & !COMPRESSED) as usize;
             let compressed = flags & COMPRESSED != 0;
             let expected = width.byte_len(samples);
@@ -671,12 +715,11 @@ fn read_index(
                 offset,
                 size,
                 compressed,
-                crc,
+                crc: entry.checksum.get(),
             });
             offset += size as u64;
-            for &[a, b, c, d] in entry[8..].as_chunks::<4>().0 {
-                let high = u16::from_le_bytes([a, b]);
-                let low = u16::from_le_bytes([c, d]);
+            for &[high, low] in summaries {
+                let (high, low) = (high.get(), low.get());
                 if low & !high != 0 || high & !channel_mask(width as usize) != 0 {
                     return Err(invalid("Invalid waveform summary"));
                 }

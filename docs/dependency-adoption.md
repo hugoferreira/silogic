@@ -3,7 +3,7 @@
 Measurements use the app’s development profile on an Apple M1 Pro with Rust
 1.99.0 and macOS 27.2.1. Frame measurements include egui layout and
 tessellation. Each run samples 240 frames per workload after 40 warm-up frames.
-The table reports the median of three runs’ p95 frame times.
+The shared-controls table reports the median of three runs’ p95 frame times.
 
 ## Shared Logicraft controls
 
@@ -66,3 +66,46 @@ These medians use five interleaved runs of each build. Scrolling allocated
 median increases were 15–16 µs. The focused UI test jumps to a far-away
 filtered packet, checks that the header stays fixed, clicks the row, and
 checks the waveform view.
+
+## Native capture and session layouts
+
+Native capture prefixes, indexed recording headers and pages, and session
+prefixes now share typed little-endian layouts between readers and writers.
+Compile-time checks enforce the existing header sizes and one-byte alignment.
+File extents, compression bounds, CRC checks, sample widths, trigger metadata,
+and interrupted-recording validation still apply.
+
+Six fixtures emitted before and after the change matched byte for byte.
+They cover uncompressed packed, compressed, and triggered native captures,
+an interrupted two-page indexed recording, and single and paired sessions.
+Both builds opened all six fixtures. The existing tests also exercise legacy
+native versions, invalid metadata, corrupt payloads, and embedded extents.
+
+| Indexed recording workload | Byte offsets | Typed headers |
+| --- | ---: | ---: |
+| Open 4.10 GiB | 6.6 ms | 6.5 ms |
+| Write patterned data | 6,673 MB/s | 6,939 MB/s |
+| Write noisy data | 2,699 MB/s | 3,110 MB/s |
+| Pan with 563,609,600 samples visible, p95 | 2.50 ms | 2.51 ms |
+| Pan with 4,000 samples visible, p95 | 2.36 ms | 2.37 ms |
+
+The indexed timings are medians of three interleaved runs. Write throughput
+varied between runs. Across all seven pan scales, the largest median p95
+increase was 0.04 ms.
+
+Five runs per build of the 4 GiB continuous replay sustained 400.0 MB/s and
+saved all samples. Median time to finalize increased from 11 to 13 ms,
+with ranges of 7–19 ms and 11–20 ms respectively.
+
+Run `cargo test --locked --bin silogic profile_large_recording -- --ignored --nocapture`
+and `cargo test --locked --bin silogic profile_continuous_pipeline -- --ignored --nocapture`.
+
+## Final verification
+
+The four milestones removed 1,635 tracked Rust lines overall, including new
+tests and profiling code. The development executable’s Mach-O code section
+grew by 45,248 bytes (0.35%) across the four changes.
+
+Formatting, strict Clippy, and all 75 workspace tests passed on macOS.
+The tests included live SLogic16U3 captures at 5 MS/s with four inputs and
+100 MS/s with all 16 inputs.

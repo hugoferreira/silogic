@@ -10,6 +10,10 @@ use std::{
     path::Path,
     sync::Arc,
 };
+use zerocopy::{
+    FromBytes, Immutable, IntoBytes, Unaligned,
+    byteorder::little_endian::{U16, U32, U64},
+};
 
 #[derive(Debug)]
 pub enum CaptureError {
@@ -25,6 +29,18 @@ const MAGIC: [u8; 8] = *b"SILOGIC3";
 const TRIGGER_MAGIC: [u8; 8] = *b"SILOGIC5";
 const COMPRESSED: u8 = 0x80;
 const COMPRESSION_LEVEL: i32 = 1;
+
+// Fixed prefix shared by native capture versions 1, 2, 3 and 5.
+#[derive(FromBytes, IntoBytes, Immutable, Unaligned)]
+#[repr(C)]
+struct NativeHeader {
+    magic: [u8; 8],
+    rate: U64,
+    samples: U64,
+    channels: u8,
+}
+
+const _: () = assert!(size_of::<NativeHeader>() == 25);
 
 fn channel_mask(count: usize) -> u16 {
     ((1u32 << count) - 1) as u16
@@ -274,14 +290,17 @@ impl Capture {
             } else {
                 MAGIC
             };
-            writer.write_all(&magic)?;
-            writer.write_all(&self.rate.to_le_bytes())?;
-            writer.write_all(&(samples.len() as u64).to_le_bytes())?;
-            writer.write_all(&[self.names.len() as u8])?;
-            writer.write_all(&self.enabled_channels.to_le_bytes())?;
+            let header = NativeHeader {
+                magic,
+                rate: self.rate.into(),
+                samples: (samples.len() as u64).into(),
+                channels: self.names.len() as u8,
+            };
+            writer.write_all(header.as_bytes())?;
+            writer.write_all(U16::new(self.enabled_channels).as_bytes())?;
             writer.write_all(&[format])?;
             if let Some(sample) = self.trigger_sample {
-                writer.write_all(&(sample as u64).to_le_bytes())?;
+                writer.write_all(U64::new(sample as u64).as_bytes())?;
             }
             for name in &self.names {
                 let mut end = name.len().min(255);
@@ -301,7 +320,7 @@ impl Capture {
                 encoder.finish()?;
             } else {
                 writer.write_all(payload)?;
-                writer.write_all(&crc32fast::hash(payload).to_le_bytes())?;
+                writer.write_all(U32::new(crc32fast::hash(payload)).as_bytes())?;
             }
             writer.flush()
         })()
@@ -551,7 +570,9 @@ pub fn open(path: &Path) -> Result<Arc<Capture>, String> {
 }
 
 pub fn open_native(mut file: File, title: String, range: Range<u64>) -> std::io::Result<Capture> {
-    if range.end.saturating_sub(range.start) < 25 || range.end > file.metadata()?.len() {
+    if range.end.saturating_sub(range.start) < size_of::<NativeHeader>() as u64
+        || range.end > file.metadata()?.len()
+    {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "Invalid native capture extent",
@@ -581,15 +602,14 @@ pub fn open_native(mut file: File, title: String, range: Range<u64>) -> std::io:
 fn read_native(file: impl Read, title: String) -> std::io::Result<Capture> {
     use std::io::{Error, ErrorKind};
     let mut r = BufReader::new(file);
-    let mut header = [0; 25];
-    r.read_exact(&mut header)?;
-    let rate = u64::from_le_bytes(header[8..16].try_into().unwrap());
-    let count = u64::from_le_bytes(header[16..24].try_into().unwrap());
-    let channels = header[24] as usize;
-    if ![LEGACY_MAGIC, MASKED_MAGIC, MAGIC, TRIGGER_MAGIC]
-        .iter()
-        .any(|magic| header[..8] == *magic)
-        || !(1..=800_000_000).contains(&rate)
+    let header = NativeHeader::read_from_io(&mut r)?;
+    let rate = header.rate.get();
+    let count = header.samples.get();
+    let channels = usize::from(header.channels);
+    if !matches!(
+        header.magic,
+        LEGACY_MAGIC | MASKED_MAGIC | MAGIC | TRIGGER_MAGIC
+    ) || !(1..=800_000_000).contains(&rate)
         || !(1..=MAX_SAMPLES as u64).contains(&count)
         || !(1..=16).contains(&channels)
     {
@@ -599,10 +619,8 @@ fn read_native(file: impl Read, title: String) -> std::io::Result<Capture> {
         ));
     }
     let mut enabled = channel_mask(channels);
-    if header[..8] != LEGACY_MAGIC {
-        let mut value = [0; 2];
-        r.read_exact(&mut value)?;
-        enabled = u16::from_le_bytes(value);
+    if header.magic != LEGACY_MAGIC {
+        enabled = U16::read_from_io(&mut r)?.get();
         if enabled == 0 || enabled & !channel_mask(channels) != 0 {
             return Err(Error::new(
                 ErrorKind::InvalidData,
@@ -610,8 +628,8 @@ fn read_native(file: impl Read, title: String) -> std::io::Result<Capture> {
             ));
         }
     }
-    let has_trigger = header[..8] == TRIGGER_MAGIC;
-    let packed = header[..8] == MAGIC || has_trigger;
+    let has_trigger = header.magic == TRIGGER_MAGIC;
+    let packed = header.magic == MAGIC || has_trigger;
     let (width, compressed) = if packed {
         let mut value = [0];
         r.read_exact(&mut value)?;
@@ -622,9 +640,7 @@ fn read_native(file: impl Read, title: String) -> std::io::Result<Capture> {
         (SampleWidth::Word, false)
     };
     let trigger_sample = if has_trigger {
-        let mut value = [0; 8];
-        r.read_exact(&mut value)?;
-        let sample = u64::from_le_bytes(value);
+        let sample = U64::read_from_io(&mut r)?.get();
         if sample > count {
             return Err(Error::new(
                 ErrorKind::InvalidData,
@@ -670,15 +686,11 @@ fn read_payload(mut reader: impl Read, size: usize, check_crc: bool) -> std::io:
             "Capture is missing samples",
         ));
     }
-    if check_crc {
-        let mut checksum = [0; 4];
-        reader.read_exact(&mut checksum)?;
-        if u32::from_le_bytes(checksum) != crc32fast::hash(&bytes) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "Capture checksum does not match.",
-            ));
-        }
+    if check_crc && U32::read_from_io(&mut reader)?.get() != crc32fast::hash(&bytes) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Capture checksum does not match.",
+        ));
     }
     if reader.read(&mut [0])? != 0 {
         return Err(std::io::Error::other(

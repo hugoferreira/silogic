@@ -11,11 +11,24 @@ use std::{
     path::Path,
     sync::Arc,
 };
+use zerocopy::{
+    FromBytes, Immutable, IntoBytes, Unaligned,
+    byteorder::little_endian::{U32, U64},
+};
 
 pub const EXTENSION: &str = "slsession";
-const MAGIC: &[u8; 8] = b"SILOGICS";
-const PAIR_MAGIC: &[u8; 8] = b"SILOSSN2";
+const MAGIC: [u8; 8] = *b"SILOGICS";
+const PAIR_MAGIC: [u8; 8] = *b"SILOSSN2";
 const MAX_METADATA: usize = 1024 * 1024;
+
+#[derive(FromBytes, IntoBytes, Immutable, Unaligned)]
+#[repr(C)]
+struct SessionHeader {
+    magic: [u8; 8],
+    metadata_bytes: U32,
+}
+
+const _: () = assert!(size_of::<SessionHeader>() == 12);
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -163,22 +176,25 @@ pub fn write(file: &mut File, capture: &Capture, state: &Workspace) -> Result<()
     if metadata.len() > MAX_METADATA {
         return Err("Analysis metadata is too large.".into());
     }
-    file.write_all(magic)
-        .and_then(|()| file.write_all(&(metadata.len() as u32).to_le_bytes()))
+    let header = SessionHeader {
+        magic,
+        metadata_bytes: (metadata.len() as u32).into(),
+    };
+    file.write_all(header.as_bytes())
         .and_then(|()| file.write_all(&metadata))
         .map_err(|err| err.to_string())?;
     let Some(reference) = &state.reference else {
         return capture.save(file);
     };
     let size_offset = file.stream_position().map_err(|err| err.to_string())?;
-    file.write_all(&0u64.to_le_bytes())
+    file.write_all(U64::ZERO.as_bytes())
         .map_err(|err| err.to_string())?;
     capture.save(file)?;
     let end = file.stream_position().map_err(|err| err.to_string())?;
     reference.capture.save(file)?;
-    let primary_size = end - (size_offset + 8);
+    let primary_size = end - (size_offset + size_of::<U64>() as u64);
     file.seek(SeekFrom::Start(size_offset))
-        .and_then(|_| file.write_all(&primary_size.to_le_bytes()))
+        .and_then(|_| file.write_all(U64::new(primary_size).as_bytes()))
         .and_then(|()| file.seek(SeekFrom::End(0)))
         .map(|_| ())
         .map_err(|err| err.to_string())
@@ -187,18 +203,16 @@ pub fn write(file: &mut File, capture: &Capture, state: &Workspace) -> Result<()
 pub fn open(path: &Path) -> Result<(Arc<Capture>, Workspace), String> {
     let mut file = File::open(path).map_err(|err| err.to_string())?;
     let end = file.metadata().map_err(|err| err.to_string())?.len();
-    let mut header = [0; 12];
-    file.read_exact(&mut header)
-        .map_err(|err| err.to_string())?;
-    let size = u32::from_le_bytes(header[8..].try_into().unwrap()) as usize;
-    let pair = &header[..8] == PAIR_MAGIC;
-    if (!pair && &header[..8] != MAGIC) || size > MAX_METADATA {
+    let header = SessionHeader::read_from_io(&mut file).map_err(|err| err.to_string())?;
+    let size = header.metadata_bytes.get() as usize;
+    let pair = header.magic == PAIR_MAGIC;
+    if (!pair && header.magic != MAGIC) || size > MAX_METADATA {
         return Err("Invalid SiLogic session header.".into());
     }
     let mut metadata = vec![0; size];
     file.read_exact(&mut metadata)
         .map_err(|err| err.to_string())?;
-    let base = (header.len() + metadata.len()) as u64;
+    let base = (size_of::<SessionHeader>() + metadata.len()) as u64;
     if !pair {
         let mut primary: Session =
             serde_json::from_slice(&metadata).map_err(|err| err.to_string())?;
@@ -216,11 +230,10 @@ pub fn open(path: &Path) -> Result<(Arc<Capture>, Workspace), String> {
         reference: mut state,
         linked,
     } = serde_json::from_slice(&metadata).map_err(|err| err.to_string())?;
-    let mut size = [0; 8];
-    file.read_exact(&mut size).map_err(|err| err.to_string())?;
-    let start = base + 8;
+    let size = U64::read_from_io(&mut file).map_err(|err| err.to_string())?;
+    let start = base + size_of::<U64>() as u64;
     let middle = start
-        .checked_add(u64::from_le_bytes(size))
+        .checked_add(size.get())
         .filter(|&middle| middle < end)
         .ok_or("Invalid comparison capture extent.")?;
     let first = file.try_clone().map_err(|err| err.to_string())?;
