@@ -99,6 +99,8 @@ This roadmap records the visual audit of the seven screenshots published in `26f
 
 **Acceptance checks.** With the SPI filter active, select `0x9F` and verify that the table and plot identify the same word, both directions, and its chip-select grouping. Exercise viewport, A–B, and full-recording queries. Verify that result counts, table limits, and export scope stay clear after changing the filter and panning the waveform.
 
+**Implemented.** The packet controls show filtered and decoded counts, range provenance, and separate Scope and Export CSV menus. SPI rows expose both word directions and the assertion time of the chip select. The selected word uses the same protocol color in the table and on its waveform interval. A 900 × 655 native render and a regression test cover the `0x9F` / `0x00` word, its four-word group, and a fixed decode range during pan. Long-capture tests cover bounded display and uncapped export. On Apple M1 Pro in the dev profile, `profile_screen_drawing` measured 0.351 to 0.370 ms p95 for the 100,000-row table. `profile_packet_csv` medians changed from 70.86 to 74.62 ms for 250,000 records and from 175.05 to 174.03 ms for 500,000 records.
+
 ## 7. Align the two sides of a comparison
 
 [Linked comparison](screenshots/linked-comparison.webp)

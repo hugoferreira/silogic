@@ -236,6 +236,7 @@ mod tests {
             value: "a,\"b\"".into(),
             detail: "first\rsecond\nthird".into(),
             warning: false,
+            spi: None,
         };
         let mut bytes = Vec::new();
         displayed(&mut bytes, 8, std::slice::from_ref(&event)).unwrap();

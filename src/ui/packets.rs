@@ -6,8 +6,8 @@ use crate::{
 use eframe::egui::{self, Context, FontId, Frame, Margin, RichText, TextEdit, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
 use silogic_controls::{
-    Appearance, Command, Icon, analysis_toolbar, segments, surface,
-    theme::{ACCENT, ERROR, LINE, MUTED, PANE_GAP, RAISED, SURFACE, TEXT},
+    Command, Icon, heading, segments, surface,
+    theme::{ERROR, LINE, MUTED, PANE_GAP, RAISED, SURFACE, TEXT},
 };
 use std::{
     io::BufWriter,
@@ -53,10 +53,7 @@ impl App {
         let capture = self.capture.clone();
         let decoders = self.decoders.clone();
         let selection = decode::csv::Selection {
-            range: match &self.decode_scope {
-                Scope::Time(range) => Some(range.clone()),
-                _ => None,
-            },
+            range: self.decode_scope.range().cloned(),
             protocol: self.filter,
             text: self.search.trim().to_lowercase(),
         };
@@ -100,66 +97,79 @@ impl App {
         });
     }
 
-    fn packet_actions(&mut self, ui: &mut Ui, ctx: &Context, compact: bool) {
-        let command = if compact {
-            Command::icon_only("Decode range and export", Icon::More)
-        } else {
-            Command::new("Decode range")
-                .trailing_icon(Icon::ChevronDown)
-                .appearance(Appearance::Quiet)
-        };
-        command.menu(ui, |ui| {
-            let label = match &self.decode_scope {
-                Scope::Full => "Showing the start of the capture".to_owned(),
-                Scope::Time(range) => format!(
-                    "{} – {}",
-                    waveform::duration(range.start as f64 / self.capture.rate as f64),
-                    waveform::duration(range.end as f64 / self.capture.rate as f64)
-                ),
-                Scope::Search { text, .. } => format!("Full search for {text:?}"),
-            };
-            ui.label(RichText::new(label).color(MUTED));
-            let selected = self.nav.marker_range();
-            let visible = self.nav.view.first.floor() as usize
-                ..((self.nav.view.first + self.nav.view.span).ceil() as usize)
-                    .min(self.capture.len());
-            let mut chosen = None;
-            for (label, scope) in [
-                ("Decode from start", Some(Scope::Full)),
-                ("Decode visible time", Some(Scope::Time(visible))),
-                ("Decode between A and B", selected.map(Scope::Time)),
-                (
-                    "Search entire capture",
-                    (!self.search.trim().is_empty() || self.filter.is_some()).then(|| {
-                        Scope::Search {
-                            protocol: self.filter,
-                            text: self.search.trim().to_lowercase(),
-                        }
-                    }),
-                ),
-            ] {
-                if ui
-                    .add_enabled(
-                        !self.decoders.is_empty() && scope.is_some(),
-                        Command::new(label),
-                    )
-                    .clicked()
-                {
-                    chosen = scope;
+    fn packet_scope_label(&self) -> String {
+        match &self.decode_scope {
+            Scope::Full => "Capture start".into(),
+            Scope::Time(range) | Scope::Markers(range) => {
+                let kind = if matches!(self.decode_scope, Scope::Markers(_)) {
+                    "A–B snapshot"
+                } else {
+                    "Viewport snapshot"
+                };
+                let time = |sample| waveform::duration(self.nav.time_at(&self.capture, sample));
+                format!("{kind} · {} to {}", time(range.start), time(range.end))
+            }
+            Scope::Search { protocol, text } => {
+                let protocol = protocol.map_or("all protocols", Protocol::name);
+                if text.is_empty() {
+                    format!("Full capture · {protocol}")
+                } else {
+                    format!("Full capture · {protocol} · {text:?}")
                 }
             }
-            if let Some(scope) = chosen {
-                ui.close();
-                self.decode_scope = scope;
-                self.decode(ctx);
-            }
-            if self.decoding && ui.add(Command::new("Cancel decode")).clicked() {
-                ui.close();
-                self.decoder_generation.fetch_add(1, Relaxed);
-                self.decoding = false;
-                self.report("Packet decode cancelled", false);
-            }
-            ui.separator();
+        }
+    }
+
+    fn packet_scope(&mut self, ui: &mut Ui, ctx: &Context) {
+        Command::new("Scope")
+            .trailing_icon(Icon::ChevronDown)
+            .tooltip("Choose the time range or search the full capture")
+            .menu(ui, |ui| {
+                let selected = self.nav.marker_range();
+                let visible = self.nav.view.first.floor() as usize
+                    ..((self.nav.view.first + self.nav.view.span).ceil() as usize)
+                        .min(self.capture.len());
+                let mut chosen = None;
+                for (label, scope) in [
+                    ("Decode from start", Some(Scope::Full)),
+                    ("Decode visible time", Some(Scope::Time(visible))),
+                    ("Decode between A and B", selected.map(Scope::Markers)),
+                    (
+                        "Search entire capture",
+                        (!self.search.trim().is_empty() || self.filter.is_some()).then(|| {
+                            Scope::Search {
+                                protocol: self.filter,
+                                text: self.search.trim().to_lowercase(),
+                            }
+                        }),
+                    ),
+                ] {
+                    if ui
+                        .add_enabled(
+                            !self.decoders.is_empty() && scope.is_some(),
+                            Command::new(label),
+                        )
+                        .clicked()
+                    {
+                        chosen = scope;
+                    }
+                }
+                if let Some(scope) = chosen {
+                    ui.close();
+                    self.decode_scope = scope;
+                    self.decode(ctx);
+                }
+                if self.decoding && ui.add(Command::new("Cancel decode")).clicked() {
+                    ui.close();
+                    self.decoder_generation.fetch_add(1, Relaxed);
+                    self.decoding = false;
+                    self.report("Packet decode cancelled", false);
+                }
+            });
+    }
+
+    fn packet_exports(&mut self, ui: &mut Ui, ctx: &Context) {
+        Command::new("Export CSV").icon(Icon::Download).trailing_icon(Icon::ChevronDown).menu(ui, |ui| {
             if let Some(cancel) = &self.packet_export {
                 if ui
                     .add_enabled(!cancel.load(Relaxed), Command::new("Cancel packet export"))
@@ -172,7 +182,7 @@ impl App {
                 if ui
                     .add_enabled(
                         !self.filtered.is_empty(),
-                        Command::new("Export displayed rows…").icon(Icon::Download),
+                        Command::new("Export displayed rows…").tooltip("Export the filtered rows currently in the table"),
                     )
                     .clicked()
                 {
@@ -182,7 +192,7 @@ impl App {
                 if ui
                     .add_enabled(
                         !self.decoders.is_empty(),
-                        Command::new("Export all matches…").icon(Icon::Download),
+                        Command::new("Export all matches…").tooltip("Apply the current filters to the selected time range, including results beyond the display limit"),
                     )
                     .clicked()
                 {
@@ -201,58 +211,54 @@ impl App {
                 .inner_margin(Margin::symmetric(12, 5))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    let count = waveform::grouped(self.filtered.len());
-                    let compact = ui.available_width() < 560.0;
-                    analysis_toolbar::show(
-                        ui,
-                        "Decoded packets",
-                        Some((&count, ACCENT)),
-                        560.0,
-                        |ui, section| match section {
-                            analysis_toolbar::Section::Controls => {
-                                ui.add_space(8.0);
-                                ui.allocate_ui(vec2(172.0, 26.0), |ui| {
-                                    if segments(
-                                        ui,
-                                        &mut self.filter,
-                                        &[
-                                            (None, "All", "Show every protocol"),
-                                            (Some(Protocol::Uart), "UART", "Show UART packets"),
-                                            (Some(Protocol::I2c), "I²C", "Show I²C packets"),
-                                            (Some(Protocol::Spi), "SPI", "Show SPI packets"),
-                                        ],
-                                    ) {
-                                        self.filter_events();
-                                    }
-                                });
+                    ui.horizontal_wrapped(|ui| {
+                        heading(ui, "Packets");
+                        ui.label(RichText::new(format!(
+                            "{} of {} decoded{}",
+                            waveform::grouped(self.filtered.len()),
+                            waveform::grouped(self.events.len()),
+                            if self.truncated { " · display limit" } else { "" },
+                        )).color(MUTED));
+                        ui.allocate_ui(vec2(172.0, 26.0), |ui| {
+                            if segments(ui, &mut self.filter, &[
+                                (None, "All", "Show every protocol"),
+                                (Some(Protocol::Uart), "UART", "Show UART packets"),
+                                (Some(Protocol::I2c), "I²C", "Show I²C packets"),
+                                (Some(Protocol::Spi), "SPI", "Show SPI packets"),
+                            ]) {
+                                self.filter_events();
                             }
-                            analysis_toolbar::Section::Actions => {
-                                self.packet_actions(ui, &ctx, compact);
-                                let response = ui
-                                    .add(
-                                        TextEdit::singleline(&mut self.search)
-                                            .hint_text("Search packets")
-                                            .desired_width(120.0),
-                                    )
-                                    .on_hover_text("Filter displayed packets, or press Enter to search the entire capture.");
-                                if response.changed() {
-                                    self.filter_events();
-                                }
-                                if response.lost_focus()
-                                    && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                                    && !self.decoders.is_empty()
-                                {
-                                    let text = self.search.trim().to_lowercase();
-                                    self.decode_scope = if text.is_empty() && self.filter.is_none() {
-                                        Scope::Full
-                                    } else {
-                                        Scope::Search { protocol: self.filter, text }
-                                    };
-                                    self.decode(&ctx);
-                                }
-                            }
-                        },
-                    );
+                        });
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Filter");
+                        let response = ui.add(TextEdit::singleline(&mut self.search)
+                            .hint_text("Value or details").desired_width(105.0))
+                            .on_hover_text("Match value, details, or protocol. Press Enter to search the full capture.");
+                        if response.changed() {
+                            self.filter_events();
+                        }
+                        if ui.add_enabled(!self.search.is_empty(), Command::icon_only("Clear packet filter", Icon::Close)).clicked() {
+                            self.search.clear();
+                            self.filter_events();
+                        }
+                        if response.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                            && !self.decoders.is_empty()
+                        {
+                            let text = self.search.trim().to_lowercase();
+                            self.decode_scope = if text.is_empty() && self.filter.is_none() {
+                                Scope::Full
+                            } else {
+                                Scope::Search { protocol: self.filter, text }
+                            };
+                            self.decode(&ctx);
+                        }
+                        self.packet_scope(ui, &ctx);
+                        self.packet_exports(ui, &ctx);
+                    });
+                    ui.label(RichText::new(self.packet_scope_label()).size(11.5).color(MUTED))
+                        .on_hover_text("Viewport and A–B results stay fixed when you pan or move markers. Decode again to update the range.");
                 });
             self.packet_table(ui);
         });
@@ -261,6 +267,7 @@ impl App {
     fn packet_table(&mut self, ui: &mut Ui) {
         const ROW_HEIGHT: f32 = 23.0;
         let empty = self.filtered.is_empty();
+        let spi_only = self.filter == Some(Protocol::Spi);
         let mut pick = None;
         let height = ui.available_height() - ROW_HEIGHT - ui.spacing().item_spacing.y;
         let mut table = TableBuilder::new(ui)
@@ -285,7 +292,12 @@ impl App {
                 row.col(|ui| {
                     ui.painter().rect_filled(ui.max_rect(), 0, RAISED);
                     let labels = ui.fonts_mut(|fonts| {
-                        ["Time", "Protocol", "Value", "Details"].map(|label| {
+                        if spi_only {
+                            ["Time", "MOSI", "MISO", "Chip select at"]
+                        } else {
+                            ["Time", "Protocol", "Value", "Details"]
+                        }
+                        .map(|label| {
                             fonts.layout(
                                 label.into(),
                                 FontId::proportional(11.5),
@@ -294,7 +306,7 @@ impl App {
                             )
                         })
                     });
-                    paint_packet_cells(ui, labels, [MUTED; 4]);
+                    paint_packet_cells(ui, labels, [MUTED; 4], spi_only);
                 });
             })
             .body(|body| {
@@ -302,7 +314,8 @@ impl App {
                 // are reused only within this frame, while their atlas is live.
                 let mut previous = [None, None, None];
                 body.rows(ROW_HEIGHT, self.filtered.len(), |mut row| {
-                    let index = self.filtered[row.index()];
+                    let row_index = row.index();
+                    let index = self.filtered[row_index];
                     let event = &self.events[index];
                     row.set_selected(self.selected == Some(index));
                     let (_, response) = row.col(|ui| {
@@ -315,8 +328,57 @@ impl App {
                             rect.bottom(),
                             egui::Stroke::new(1.0, LINE),
                         );
-                        let time =
-                            waveform::duration(event.start as f64 / self.capture.rate as f64);
+                        let tint = protocol_color(event.protocol);
+                        if self.selected == Some(index) {
+                            let stripe =
+                                egui::Rect::from_min_size(rect.min, vec2(3.0, rect.height()));
+                            ui.painter().rect_filled(stripe, 0, tint);
+                        }
+                        let time = waveform::duration(self.nav.time_at(&self.capture, event.start));
+                        if spi_only && let Some(word) = event.spi {
+                            let at = word.select_start;
+                            let new_group = row_index == 0 || {
+                                let prior = &self.events[self.filtered[row_index - 1]];
+                                prior.decoder != event.decoder
+                                    || prior.spi.and_then(|word| word.select_start) != at
+                            };
+                            if at.is_some() && new_group {
+                                ui.painter().hline(
+                                    rect.x_range(),
+                                    rect.top(),
+                                    egui::Stroke::new(1.0, tint.gamma_multiply(0.6)),
+                                );
+                            }
+                            let digits = word.digits;
+                            let hex = |value: Option<u32>| {
+                                value.map_or_else(|| "—".into(), |val| format!("0x{val:0digits$X}"))
+                            };
+                            let values = [
+                                time,
+                                hex(word.mosi),
+                                hex(word.miso),
+                                at.map_or_else(
+                                    || "No CS".into(),
+                                    |sample| {
+                                        waveform::duration(self.nav.time_at(&self.capture, sample))
+                                    },
+                                ),
+                            ];
+                            let colors = [TEXT, tint, tint, MUTED];
+                            let labels = ui.fonts_mut(|fonts| {
+                                let mut colors = colors.into_iter();
+                                values.map(|value| {
+                                    fonts.layout(
+                                        value,
+                                        FontId::monospace(11.5),
+                                        colors.next().unwrap(),
+                                        f32::INFINITY,
+                                    )
+                                })
+                            });
+                            paint_packet_cells(ui, labels, colors, true);
+                            return;
+                        }
                         let colors = [
                             TEXT,
                             protocol_color(event.protocol),
@@ -352,7 +414,7 @@ impl App {
                             });
                             [time, protocol, value, detail]
                         });
-                        paint_packet_cells(ui, labels, colors);
+                        paint_packet_cells(ui, labels, colors, spi_only);
                     });
                     if response.clicked() {
                         pick = Some(index);
@@ -383,11 +445,21 @@ impl App {
 
 // Paint four independent text columns in one table cell to keep one UI and hit
 // target per virtual row.
-fn paint_packet_cells(ui: &Ui, labels: [Arc<egui::Galley>; 4], colors: [egui::Color32; 4]) {
+fn paint_packet_cells(
+    ui: &Ui,
+    labels: [Arc<egui::Galley>; 4],
+    colors: [egui::Color32; 4],
+    spi_only: bool,
+) {
     let rect = ui.max_rect();
     let painter = ui.painter();
     let width = (rect.width() - 28.0).max(0.0);
-    let positions = [0.0, 0.21, 0.37, 0.53, 1.0].map(|x| rect.left() + 14.0 + x * width);
+    let fractions = if spi_only {
+        [0.0, 0.25, 0.47, 0.69, 1.0]
+    } else {
+        [0.0, 0.21, 0.37, 0.53, 1.0]
+    };
+    let positions = fractions.map(|x| rect.left() + 14.0 + x * width);
     for (index, (galley, color)) in labels.into_iter().zip(colors).enumerate() {
         let left = positions[index];
         let position = egui::Align2::LEFT_CENTER
@@ -410,6 +482,52 @@ mod tests {
     use crate::{capture::Capture, decode::Event, waveform::Navigation};
 
     #[test]
+    fn spi_words_keep_their_chip_select_group_and_range_when_the_view_pans() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, Some("unused.png".into()), None);
+        app.filter = Some(Protocol::Spi);
+        app.decode_scope = Scope::Time(7500..13_100);
+        app.events =
+            decode::run_cancellable(&app.capture, &app.decoders, &app.decode_scope, || false).0;
+        app.filter_events();
+        let words: Vec<_> = app
+            .filtered
+            .iter()
+            .map(|&index| app.events[index].spi.unwrap())
+            .collect();
+        assert_eq!(words.len(), 4);
+        assert_eq!(words[0].mosi, Some(0x9F));
+        assert_eq!(words[0].miso, Some(0x00));
+        let cs = words[0].select_start.unwrap();
+        assert!(cs < app.events[app.filtered[0]].start);
+        assert!(words.iter().all(|word| word.select_start == Some(cs)));
+
+        let scope = app.packet_scope_label();
+        app.nav.view.first = 15_000.0;
+        assert_eq!(app.packet_scope_label(), scope);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(540.0, 172.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.packets(ui),
+        );
+        output.textures_delta.clear();
+        for label in ["Scope", "Export CSV", "Chip select at", "0x9F", "0x00"] {
+            assert!(
+                output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label
+                    && shape.clip_rect.contains(text.pos + text.galley.size()))
+                }),
+                "missing visible packet label {label}"
+            );
+        }
+    }
+
+    #[test]
     fn packet_table_reveals_and_selects_a_filtered_row_far_from_the_start() {
         let ctx = Context::default();
         let mut app = App::new(&ctx, Some("unused.png".into()), None);
@@ -430,6 +548,7 @@ mod tests {
                 value: format!("Packet {index}"),
                 detail: String::new(),
                 warning: false,
+                spi: None,
             })
             .collect();
         app.filtered = (0..app.events.len()).step_by(2).collect();

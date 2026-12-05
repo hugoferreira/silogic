@@ -203,6 +203,7 @@ fn profile_screen_drawing() {
             value: format!("0x{:02X}", index % 256),
             detail: "MOSI · MISO 0x00".into(),
             warning: false,
+            spi: None,
         })
         .collect();
     app.filter_events();

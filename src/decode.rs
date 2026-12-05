@@ -80,7 +80,25 @@ impl Decoder {
         match self.protocol {
             Protocol::Uart => format!("{}  ·  {} baud", pin(0), self.baud),
             Protocol::I2c => format!("SDA {}  ·  SCL {}", pin(0), pin(1)),
-            Protocol::Spi => format!("CLK {}  ·  Mode {}", pin(0), self.spi_mode),
+            Protocol::Spi => {
+                let optional = |index| {
+                    if self.pins[index] < 16 {
+                        pin(index)
+                    } else {
+                        "—".into()
+                    }
+                };
+                let order = if self.lsb { "LSB first" } else { "MSB first" };
+                format!(
+                    "CLK {} · MOSI {} · MISO {} · CS {}\nMode {} · {} bits · {order}",
+                    pin(0),
+                    optional(1),
+                    optional(2),
+                    optional(3),
+                    self.spi_mode,
+                    self.bits
+                )
+            }
         }
     }
 
@@ -117,6 +135,15 @@ pub struct Event {
     pub value: String,
     pub detail: String,
     pub warning: bool,
+    pub spi: Option<SpiWord>,
+}
+
+#[derive(Clone, Copy)]
+pub struct SpiWord {
+    pub select_start: Option<usize>,
+    pub mosi: Option<u32>,
+    pub miso: Option<u32>,
+    pub digits: usize,
 }
 
 impl Event {
@@ -145,10 +172,20 @@ pub enum Scope {
     #[default]
     Full,
     Time(Range<usize>),
+    Markers(Range<usize>),
     Search {
         protocol: Option<Protocol>,
         text: String,
     },
+}
+
+impl Scope {
+    pub fn range(&self) -> Option<&Range<usize>> {
+        match self {
+            Self::Time(range) | Self::Markers(range) => Some(range),
+            Self::Full | Self::Search { .. } => None,
+        }
+    }
 }
 
 pub fn run(capture: &Capture, decoders: &[Decoder]) -> (Vec<Event>, bool) {
@@ -200,8 +237,8 @@ pub fn visit(
     {
         return;
     }
-    let mut emit = |start, end, describe: &dyn Fn() -> Description| {
-        if let Scope::Time(range) = scope {
+    let mut emit = |start, end, spi, describe: &dyn Fn() -> Description| {
+        if let Some(range) = scope.range() {
             if start >= range.end {
                 return false;
             }
@@ -218,6 +255,7 @@ pub fn visit(
             value,
             detail,
             warning,
+            spi,
         };
         !event.matches(protocol, text) || visit(event)
     };
@@ -229,7 +267,7 @@ pub fn visit(
 }
 
 type Description = (String, String, bool);
-type Emit<'a> = dyn FnMut(usize, usize, &dyn Fn() -> Description) -> bool + 'a;
+type Emit<'a> = dyn FnMut(usize, usize, Option<SpiWord>, &dyn Fn() -> Description) -> bool + 'a;
 
 fn uart(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> bool) {
     let channel = d.pins[0];
@@ -269,7 +307,7 @@ fn uart(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> 
                 != u32::from(d.parity == Parity::Odd));
         let framing_error =
             (0..usize::from(d.stops)).any(|i| !read(sample((stop_start + i) as f64 + 0.5)));
-        if !emit(edge, end.min(c.len()), &|| {
+        if !emit(edge, end.min(c.len()), None, &|| {
             let detail = match (framing_error, parity_error) {
                 (true, true) => "Framing and parity errors".into(),
                 (true, false) => "Framing error".into(),
@@ -306,7 +344,7 @@ fn i2c(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> b
         if changed & sda != 0 && changed & scl == 0 && now & scl != 0 {
             if now & sda == 0 {
                 let label = if active { "Repeated start" } else { "Start" };
-                if !emit(at, at + 1, &|| {
+                if !emit(at, at + 1, None, &|| {
                     (label.into(), "SDA falls while SCL is high".into(), false)
                 }) {
                     break;
@@ -317,7 +355,7 @@ fn i2c(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> b
                 value = 0;
                 ten_bit_address = None;
             } else if active {
-                if !emit(at, at + 1, &|| {
+                if !emit(at, at + 1, None, &|| {
                     ("Stop".into(), "SDA rises while SCL is high".into(), false)
                 }) {
                     break;
@@ -360,7 +398,7 @@ fn i2c(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> b
             } else {
                 "Data"
             };
-            if !emit(start, at + 1, &|| {
+            if !emit(start, at + 1, None, &|| {
                 (
                     format!("0x{shown:0width$X}"),
                     format!("{kind}{direction} · {ack}"),
@@ -385,6 +423,10 @@ fn spi(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> b
     let clock = slogic_usb::spi::Clock::new(clk, cs, d.spi_mode, d.alternate);
     let (mut count, mut start, mut cursor) = (0, 0, 0);
     let mut data = [0u32; 2];
+    let mut select_start = 0;
+    let pins = [d.pins[1], d.pins[2]];
+    let available = pins.map(|pin| channel_enabled(c.enabled_channels, pin));
+    let digits = usize::from(d.bits.div_ceil(4));
     let mut prev = c.mask(0);
     while !cancelled()
         && let Some(at) = c.next_change(cursor, clock.inputs())
@@ -394,6 +436,7 @@ fn spi(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> b
         let edge = clock.edge(prev, now);
         prev = now;
         if edge.reset {
+            select_start = at;
             count = 0;
             data = [0; 2];
         }
@@ -403,20 +446,22 @@ fn spi(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> b
         if count == 0 {
             start = at;
         }
-        for (word, pin) in data.iter_mut().zip(d.pins[1..3].iter().copied()) {
-            if channel_enabled(c.enabled_channels, pin) {
+        for ((word, pin), enabled) in data.iter_mut().zip(pins).zip(available) {
+            if enabled {
                 *word = slogic_usb::spi::append_bit(*word, now & (1 << pin) != 0, count, d.lsb);
             }
         }
         count += 1;
         if count == d.bits {
-            if !emit(start, at + 1, &|| {
-                let width = usize::from(d.bits.div_ceil(4));
-                let text = |i: usize| format!("0x{:0width$X}", data[i]);
-                let (value, detail) = match (
-                    channel_enabled(c.enabled_channels, d.pins[1]),
-                    channel_enabled(c.enabled_channels, d.pins[2]),
-                ) {
+            let spi = SpiWord {
+                select_start: (cs != 0).then_some(select_start),
+                mosi: available[0].then_some(data[0]),
+                miso: available[1].then_some(data[1]),
+                digits,
+            };
+            if !emit(start, at + 1, Some(spi), &|| {
+                let text = |i: usize| format!("0x{:0digits$X}", data[i]);
+                let (value, detail) = match (available[0], available[1]) {
                     (true, true) => (text(0), format!("MOSI · MISO {}", text(1))),
                     (true, false) => (text(0), "MOSI".into()),
                     _ => (text(1), "MISO".into()),
@@ -461,6 +506,7 @@ mod tests {
             value: "0xF0".into(),
             detail: "Data · NACK".into(),
             warning: false,
+            spi: None,
         };
         assert!(event.matches(Some(Protocol::I2c), "i²c"));
         assert!(event.matches(None, "0xf0"));

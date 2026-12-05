@@ -792,16 +792,6 @@ impl App {
                                 Command::icon_only("Decoder options", Icon::More).menu(ui, |ui| {
                                     if ui
                                         .add(
-                                            Command::new("Edit settings")
-                                                .appearance(Appearance::Quiet),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.decoder_edit = Some((Some(index), decoder.clone()));
-                                        ui.close();
-                                    }
-                                    if ui
-                                        .add(
                                             Command::new("Remove decoder")
                                                 .appearance(Appearance::Quiet),
                                         )
@@ -812,7 +802,13 @@ impl App {
                                     }
                                 });
                                 if ui
-                                    .checkbox(&mut decoder.enabled, "")
+                                    .add(Command::new("Edit").tooltip("Edit decoder settings"))
+                                    .clicked()
+                                {
+                                    self.decoder_edit = Some((Some(index), decoder.clone()));
+                                }
+                                if ui
+                                    .checkbox(&mut decoder.enabled, "Enabled")
                                     .on_hover_text("Enable decoder")
                                     .changed()
                                 {
@@ -1204,7 +1200,7 @@ impl App {
                                     "Exporting decoded packets…"
                                 }
                             } else if self.truncated && !self.error && !self.capture_job.busy() {
-                                "Packet view capped · use Decode range to inspect later traffic"
+                                "Packet view capped · use Scope to inspect later traffic"
                             } else {
                                 &self.status
                             }
@@ -1247,7 +1243,7 @@ impl App {
                 let mut waveform = left;
                 let live = self.show_live && self.continuous_progress().is_some();
                 let packets = (self.packet_list && !live).then(|| {
-                    let table_height = (bounds.height() * 0.285).clamp(133.0, 217.0);
+                    let table_height = (bounds.height() * 0.29).clamp(195.0, 240.0);
                     waveform.max.y -= table_height + gap;
                     egui::Rect::from_min_max(
                         egui::pos2(left.left(), waveform.bottom() + gap),

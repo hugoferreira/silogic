@@ -606,6 +606,19 @@ pub fn draw(
             BORDER,
         );
     }
+    if let Some(event) = selected.and_then(|index| events.get(index)) {
+        let left = to_x(event.start as f64).max(plot.left());
+        let right = to_x(event.end as f64).min(plot.right());
+        if right > left {
+            let color = protocol_color(event.protocol);
+            rows.rect_filled(
+                Rect::from_min_max(pos2(left, channel_top), pos2(right, trace.bottom())),
+                0,
+                color.gamma_multiply(0.13),
+            );
+            rows.vline(left, channel_top..=trace.bottom(), Stroke::new(1.2, color));
+        }
+    }
     let seconds = nav.view.span / capture.rate as f64;
     let origin = nav.time_origin(capture) as f64;
     let first_seconds = (nav.view.first - origin) / capture.rate as f64;

@@ -6,8 +6,7 @@ pub mod theme;
 pub use icons::Icon;
 pub use logicraft_ui::icons::Icon as SharedIcon;
 pub use logicraft_ui::{
-    Property, SettingsWindow, analysis_toolbar, buttons, menus, segments, settings_group,
-    settings_window, tabs,
+    Property, SettingsWindow, buttons, menus, segments, settings_group, settings_window, tabs,
 };
 
 use egui::{
