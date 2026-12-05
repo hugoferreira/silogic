@@ -6,7 +6,7 @@ The desktop app also opens mixed-signal sigrok sessions and HDL traces.
 
 [Project website](https://hugosereno.com/silogic/)
 
-![SiLogic showing the built-in capture, decoded packets, and a connected SLogic16U3](docs/silogic.png)
+![SiLogic’s built-in bench example showing eight digital waveforms, UART, I²C, and SPI packets, and the next-capture settings](docs/readme-overview.png)
 
 ## Run from source
 
