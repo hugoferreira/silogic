@@ -1,6 +1,6 @@
 pub mod continuous;
 
-use crate::capture::{self, Capture, CaptureError};
+use crate::capture::{self, Capture};
 use serde::{Deserialize, Serialize};
 use slogic_usb::{Condition, Config};
 use std::{
@@ -9,6 +9,12 @@ use std::{
 };
 
 pub use slogic_usb::{CHANNELS as CHANNEL_COUNT, Device, LinkSpeed, Phase, THRESHOLD_VOLTS};
+#[derive(Debug)]
+pub enum CaptureError {
+    Cancelled,
+    Failed(String),
+}
+
 pub const ALL_CHANNELS: u16 = u16::MAX;
 pub const MODEL_NAME: &str = "SLogic16U3";
 const CAPTURE_TIMEOUT_SECS: u64 = 120;
@@ -255,7 +261,7 @@ impl Settings {
     }
 
     pub fn max_duration_ms(&self) -> u64 {
-        capture::MAX_SAMPLES as u64 / self.rate_mhz.saturating_mul(1000).max(1)
+        slogic_usb::MAX_SAMPLES as u64 / self.rate_mhz.saturating_mul(1000).max(1)
     }
 
     pub fn apply_channel_limits(&mut self, link: LinkSpeed) {

@@ -2113,19 +2113,30 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 name = "silogic"
 version = "0.1.0"
 dependencies = [
- "crc32fast",
- "csv",
  "eframe",
  "egui_extras",
  "png",
  "rfd",
  "serde",
  "serde_json",
+ "silogic-capture",
  "silogic-controls",
  "slogic-usb",
  "tempfile",
- "windows-sys 0.61.2",
  "winit",
+ "zerocopy",
+]
+
+[[package]]
+name = "silogic-capture"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "csv",
+ "serde",
+ "silogic-signal",
+ "tempfile",
+ "windows-sys 0.61.2",
  "zerocopy",
  "zip",
  "zstd",
@@ -2138,6 +2149,10 @@ dependencies = [
  "egui",
  "logicraft-ui",
 ]
+
+[[package]]
+name = "silogic-signal"
+version = "0.1.0"
 
 [[package]]
 name = "simd-adler32"
@@ -2182,6 +2197,7 @@ name = "slogic-usb"
 version = "0.1.0"
 dependencies = [
  "nusb",
+ "silogic-signal",
 ]
 
 [[package]]

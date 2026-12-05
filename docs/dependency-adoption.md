@@ -43,7 +43,7 @@ and cancellation were verified. The writer quotes fields when required by
 CSV. Plain values and details may now appear without quotes. The merge still
 buffers one encoded row at a time and stages the final export atomically.
 
-Run `cargo test --locked --bin silogic profile_packet_csv -- --ignored --nocapture`.
+Run `cargo test --locked -p silogic-capture profile_packet_csv -- --ignored --nocapture`.
 
 ## Virtual packet table
 
@@ -109,3 +109,55 @@ grew by 45,248 bytes (0.35%) across the four changes.
 Formatting, strict Clippy, and all 75 workspace tests passed on macOS.
 The tests included live SLogic16U3 captures at 5 MS/s with four inputs and
 100 MS/s with all 16 inputs.
+
+## Headless capture and analysis
+
+`silogic-capture` owns capture storage, timing, decoders, and exports. It shares
+packed samples and SPI primitives with `slogic-usb` through the dependency-free
+`silogic-signal` crate. The standalone capture test graph has 41 dependencies
+on macOS and Linux and 40 on Windows. It excludes the desktop and USB stacks.
+
+Compared with `e6e0434` on an Apple M1 Pro running macOS 27.2.1 and Rust 1.99.0
+using the workspace development profiles. Both builds reopened each other's
+raw, compressed, triggered, and interrupted indexed captures plus single and
+paired sessions. All six files and the demo's CSV and VCD exports matched
+byte for byte.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| One decoder, 250,000 packets | 70.75 ms | 69.19 ms |
+| Two decoders, 500,000 packets | 174.55 ms | 170.42 ms |
+| Decoded capture pan, CPU frame p95 | 0.547 ms | 0.535 ms |
+| Dense 16-channel pan, CPU frame p95 | 0.428 ms | 0.435 ms |
+| Open 4.10 GiB indexed file | 6.3 ms | 6.5 ms |
+| Write noisy indexed blocks | 3,178 MB/s | 3,046 MB/s |
+| Pan indexed capture with 563,609,600 samples visible, CPU frame p95 | 2.50 ms | 2.43 ms |
+| Continuous replay feed rate | 400.0 MB/s | 400.0 MB/s |
+| Continuous replay file finalization | 13 ms | 13 ms |
+
+Figures are medians from interleaved runs per build. CSV uses 25 samples per
+workload and the screen profile uses five sets of 240 frames after warm-up.
+Frame allocations matched across all four screen workloads. Indexed and
+continuous recording each use three runs per build. Noisy write throughput
+ranged from 2,721 to 3,189 MB/s before and from 3,026 to 3,119 MB/s after.
+The continuous replay saved all 4 GiB of synthetic input on every run.
+
+Run `cargo test --locked -p silogic-capture profile_packet_csv -- --ignored --nocapture`.
+Run `profile_screen_drawing`, `profile_large_recording`, and
+`profile_continuous_pipeline` with `cargo test --locked --bin silogic <name> -- --ignored --nocapture`.
+
+### Shared file I/O and decoder validation
+
+The file helpers serve capture readers, CSV spooling, and atomic settings and
+export writes. Indexed readers and writers share the same rate and input-mask
+validation. Four native capture fixtures and the demo's CSV and VCD exports
+matched the pre-cleanup bytes.
+
+Interleaved development-profile runs on the same Apple M1 Pro measured packet
+CSV medians of 69.32 to 68.48 ms for 250,000 packets and 171.34 to 170.61 ms for
+500,000 packets, with 15 samples per workload per build. Across six indexed
+runs per build, median open time for 4.10 GiB was 6.4 ms in both builds. At
+563,609,600 visible samples, median CPU frame p95 was 2.46 to 2.57 ms, with
+overlapping run ranges. This measures drawing and tessellation. Each of the
+three 4 GiB synthetic recording replays per build saved every sample at
+400.0 MB/s.

@@ -1,7 +1,7 @@
 use std::{fs::File, io};
 
 #[derive(Clone, Copy)]
-pub(crate) struct Space {
+pub struct Space {
     pub file_bytes: u64,
     pub allocated_bytes: Option<u64>,
 }
@@ -16,7 +16,7 @@ impl Default for Space {
 }
 
 impl Space {
-    pub(crate) fn inspect(file: &File) -> io::Result<Self> {
+    pub fn inspect(file: &File) -> io::Result<Self> {
         let metadata = file.metadata()?;
         #[cfg(unix)]
         let allocated_bytes = {

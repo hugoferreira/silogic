@@ -6,7 +6,7 @@ SiLogic already supports SLogic16U3 timer capture, single-input software trigger
 
 ## Interoperability
 
-SiLogic opens native `.silogic` files and imports digital `.sr` sessions with one device, up to 16 channels, and up to 64 million samples. Save As writes the native format. CSV export contains the currently filtered decoded packets. Raw waveform export to VCD, `.sr`, CSV, or packed binary is missing. VCD export would let users inspect SiLogic captures in GTKWave and PulseView. [SiLogic capture reader](../src/capture.rs) · [Packet export](../src/ui/packets.rs) · [PulseView import and export](https://sigrok.org/doc/pulseview/unstable/manual.html#_data_import_export) · [GTKWave formats](https://gtkwave.github.io/gtkwave/index.html)
+SiLogic opens native `.silogic` files and imports digital `.sr` sessions with one device, up to 16 channels, and up to 64 million samples. Save As writes the native format. CSV export contains the currently filtered decoded packets. Raw waveform export to VCD, `.sr`, CSV, or packed binary is missing. VCD export would let users inspect SiLogic captures in GTKWave and PulseView. [SiLogic capture reader](../silogic-capture/src/capture.rs) · [Packet export](../src/ui/packets.rs) · [PulseView import and export](https://sigrok.org/doc/pulseview/unstable/manual.html#_data_import_export) · [GTKWave formats](https://gtkwave.github.io/gtkwave/index.html)
 
 ## Waveform search and measurement
 
@@ -18,7 +18,7 @@ Trigger mode checks one input for an edge or level. The USB crate reports the tr
 
 ## Protocol decoding
 
-SiLogic ships three built-in decoders with a 100,000-event limit per decoder. Later traffic in a truncated run is unavailable to packet search and decoded CSV export. Missing capabilities include a way to decode or query a selected time range, additional protocols such as CAN, LIN, 1-Wire, and JTAG, and a plugin and stacking interface. Stacking enables workflows such as UART to Modbus RTU or I²C to DS1307 register operations. [SiLogic decoder implementation](../src/decode.rs) · [sigrok decoder catalog](https://sigrok.org/wiki/Protocol_decoders) · [PulseView decoder stacking](https://sigrok.org/doc/pulseview/unstable/manual.html#_decoder_stacking)
+SiLogic ships three built-in decoders with a 100,000-event limit per decoder. Later traffic in a truncated run is unavailable to packet search and decoded CSV export. Missing capabilities include a way to decode or query a selected time range, additional protocols such as CAN, LIN, 1-Wire, and JTAG, and a plugin and stacking interface. Stacking enables workflows such as UART to Modbus RTU or I²C to DS1307 register operations. [SiLogic decoder implementation](../silogic-capture/src/decode.rs) · [sigrok decoder catalog](https://sigrok.org/wiki/Protocol_decoders) · [PulseView decoder stacking](https://sigrok.org/doc/pulseview/unstable/manual.html#_decoder_stacking)
 
 ## Saved analysis
 
@@ -47,7 +47,7 @@ This ranking assumes SiLogic stays focused on debugging physical digital signals
 | 11 | **More analyzers and mixed-signal capture** | Widens the range of supported benches. Each new device or signal type adds integration and hardware validation work. |
 | 12 | **HDL simulation trace import** | Opens a separate simulation workflow with a richer signal model. VCD export already connects physical captures to GTKWave. |
 
-Full HDL trace viewing is a separate milestone. To import VCD or FST faithfully, the viewer would need to represent irregular transition times, hierarchical signal names, vectors, and four-state values including `X` and `Z`. SiLogic's current capture model uses a uniform sample rate and up to 16 two-state digital channels. [SiLogic capture model](../src/capture.rs) · [GTKWave HDL workflow](https://gtkwave.github.io/gtkwave/index.html)
+Full HDL trace viewing is a separate milestone. To import VCD or FST faithfully, the viewer would need to represent irregular transition times, hierarchical signal names, vectors, and four-state values including `X` and `Z`. SiLogic's current capture model uses a uniform sample rate and up to 16 two-state digital channels. [SiLogic capture model](../silogic-capture/src/capture.rs) · [GTKWave HDL workflow](https://gtkwave.github.io/gtkwave/index.html)
 
 ## Implementation milestones
 

@@ -1,4 +1,7 @@
-use crate::{CHANNELS, Error};
+use crate::Error;
+use silogic_signal::distinct_enabled_channels;
+
+pub use silogic_signal::spi::{Clock, Edge, append_bit};
 
 #[derive(Clone, Copy, Debug)]
 pub struct WordMatch {
@@ -13,14 +16,8 @@ pub struct WordMatch {
 
 impl WordMatch {
     pub fn validate(self, clock: usize, inputs: u16) -> Result<(), Error> {
-        let available = |pin: usize| pin < CHANNELS && inputs & (1u16 << pin) != 0;
-        if !available(clock)
-            || !available(self.data_pin)
-            || clock == self.data_pin
-            || self
-                .select_pin
-                .is_some_and(|pin| !available(pin) || pin == clock || pin == self.data_pin)
-        {
+        let pins = [Some(clock), Some(self.data_pin), self.select_pin];
+        if !distinct_enabled_channels(inputs, pins.into_iter().flatten()) {
             return Err(Error::Invalid("Choose distinct, enabled SPI inputs."));
         }
         if !(1..=32).contains(&self.bits)
@@ -32,54 +29,6 @@ impl WordMatch {
             ));
         }
         Ok(())
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct Clock {
-    clock: u16,
-    select: u16,
-    rising: bool,
-    select_high: bool,
-}
-
-pub struct Edge {
-    pub reset: bool,
-    pub sample: bool,
-}
-
-impl Clock {
-    pub fn new(clock: u16, select: u16, mode: u8, select_high: bool) -> Self {
-        Self {
-            clock,
-            select,
-            rising: matches!(mode, 0 | 3),
-            select_high,
-        }
-    }
-
-    pub fn inputs(self) -> u16 {
-        self.clock | self.select
-    }
-
-    pub fn edge(self, previous: u16, current: u16) -> Edge {
-        let changed = previous ^ current;
-        let selected = self.select == 0 || (current & self.select != 0) == self.select_high;
-        Edge {
-            reset: changed & self.select != 0,
-            sample: selected
-                && changed & self.clock != 0
-                && (current & self.clock != 0) == self.rising,
-        }
-    }
-}
-
-pub fn append_bit(word: u32, high: bool, offset: u8, lsb_first: bool) -> u32 {
-    let bit = u32::from(high);
-    if lsb_first {
-        word | (bit << offset)
-    } else {
-        (word << 1) | bit
     }
 }
 

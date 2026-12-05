@@ -8,9 +8,9 @@ mod wave_tools;
 mod window;
 
 use crate::{
-    capture::{self, Capture, CaptureError},
+    capture::{self, Capture},
     decode::{self, Decoder, Event, Parity, Protocol},
-    device::{Device, Phase},
+    device::{CaptureError, Device, Phase},
     library::Library,
     waveform::{self, Navigation},
 };
@@ -1030,7 +1030,7 @@ impl App {
                         ],
                     };
                     for (index, &(label, optional)) in fields.iter().enumerate() {
-                        let none = optional.then(|| (16, "None".to_owned()));
+                        let none = optional.then(|| (decode::UNASSIGNED_PIN, "None".to_owned()));
                         Property::settings(label)
                             .placeholder("Choose input")
                             .choice(

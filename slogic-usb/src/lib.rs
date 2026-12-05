@@ -6,10 +6,9 @@
 
 mod diagnostics;
 mod protocol;
-mod samples;
 mod stream;
 pub use diagnostics::{DieTemperature, FirmwareDiagnostics, FirmwareState};
-pub use samples::{SampleSlice, SampleWidth, Samples};
+pub use silogic_signal::{SampleSlice, SampleWidth, Samples};
 pub mod spi;
 
 use std::{
@@ -23,6 +22,7 @@ use nusb::{
     transfer::{Buffer, Bulk, In, TransferError},
 };
 use protocol::{RUN, RegisterIo, STOP, set_control};
+use silogic_signal::channel_enabled;
 use stream::{Collector, SampleDecoder, stream_transfer_plan, transfer_plan};
 
 const VENDOR_ID: u16 = 0x359f;
@@ -407,7 +407,7 @@ impl Config {
             return Err(Error::Invalid("The capture timeout must be positive."));
         }
         if let Some(trigger) = self.trigger {
-            if trigger.pin >= CHANNELS || self.inputs & (1 << trigger.pin) == 0 {
+            if !channel_enabled(self.inputs, trigger.pin) {
                 return Err(Error::Invalid(
                     "Choose an enabled digital input for the trigger.",
                 ));

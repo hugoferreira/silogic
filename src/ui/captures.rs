@@ -1,8 +1,8 @@
 use super::{App, Message, Panel, analysis::Comparison, key_value};
 use crate::{
-    capture::{self, Capture, CaptureError},
+    capture::{self, Capture},
     decode,
-    device::{self, CaptureMode, Device, Phase, continuous},
+    device::{self, CaptureError, CaptureMode, Device, Phase, continuous},
     library::{self, Entry},
     session::{self, Workspace},
     waveform::Navigation,

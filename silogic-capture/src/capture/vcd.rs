@@ -202,7 +202,7 @@ mod tests {
         std::fs::write(&path, b"previous trace").unwrap();
         let capture = Capture::new("test".into(), 10_000_000, vec!["D0".into()], vec![0, 1]);
         let progress = ExportProgress::new(capture.len());
-        let result = crate::library::write_atomic(&path, |file| {
+        let result = crate::write_atomic(&path, |file| {
             let error = write(
                 &capture,
                 0..capture.len(),

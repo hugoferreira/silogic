@@ -1,10 +1,11 @@
 [package]
 name = "slogic-usb"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
 description = "Native Rust USB acquisition for the SLogic16U3"
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
 nusb = "=0.2.9"
+silogic-signal.workspace = true

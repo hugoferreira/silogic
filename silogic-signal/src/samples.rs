@@ -206,7 +206,8 @@ impl Samples {
         self.len += 1;
     }
 
-    pub(crate) fn overwrite(&mut self, mut start: usize, mut source: SampleSlice<'_>) {
+    /// Writes samples of the same width into an existing in-bounds range.
+    pub fn overwrite(&mut self, mut start: usize, mut source: SampleSlice<'_>) {
         assert_eq!(self.width, source.width);
         assert!(start + source.len <= self.len);
         if source.is_empty() {
@@ -238,7 +239,8 @@ impl Samples {
         *byte = (*byte & !(0xf << shift)) | ((sample as u8 & 0xf) << shift);
     }
 
-    pub(crate) fn rotate_left(&mut self, offset: usize) {
+    /// Rotates by a sample offset in `0..=self.len()`, including odd nibble offsets.
+    pub fn rotate_left(&mut self, offset: usize) {
         if offset == 0 {
             return;
         }
@@ -324,6 +326,7 @@ impl<'a> SampleSlice<'a> {
         }
     }
 
+    #[inline]
     pub fn value(self, index: usize) -> u16 {
         debug_assert!(index < self.len);
         self.width.value(self.bytes, self.start + index)

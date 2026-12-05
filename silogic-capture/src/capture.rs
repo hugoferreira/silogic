@@ -1,12 +1,14 @@
-pub(crate) mod indexed;
+pub mod indexed;
 pub mod timing;
 pub mod vcd;
 
-use slogic_usb::{SampleSlice, SampleWidth, Samples};
+use crate::file::read_exact_at;
+use silogic_signal::{SampleSlice, SampleWidth, Samples};
+pub use silogic_signal::{channel_enabled, channel_indices};
 use std::{
     fs::File,
     io::{BufReader, BufWriter, Read, Seek, Write},
-    ops::Range,
+    ops::{Range, RangeInclusive},
     path::Path,
     sync::Arc,
 };
@@ -15,13 +17,8 @@ use zerocopy::{
     byteorder::little_endian::{U16, U32, U64},
 };
 
-#[derive(Debug)]
-pub enum CaptureError {
-    Cancelled,
-    Failed(String),
-}
-
-pub use slogic_usb::MAX_SAMPLES;
+const MAX_IN_MEMORY_SAMPLES: usize = 64_000_000;
+const NATIVE_SAMPLE_RATES: RangeInclusive<u64> = 1..=800_000_000;
 const BLOCK: usize = 32;
 const LEGACY_MAGIC: [u8; 8] = *b"SILOGIC1";
 const MASKED_MAGIC: [u8; 8] = *b"SILOGIC2";
@@ -44,14 +41,6 @@ const _: () = assert!(size_of::<NativeHeader>() == 25);
 
 fn channel_mask(count: usize) -> u16 {
     ((1u32 << count) - 1) as u16
-}
-
-pub fn channel_enabled(mask: u16, pin: usize) -> bool {
-    pin < u16::BITS as usize && mask & (1 << pin) != 0
-}
-
-pub fn channel_indices(mask: u16) -> impl Iterator<Item = usize> {
-    (0..u16::BITS as usize).filter(move |&pin| channel_enabled(mask, pin))
 }
 
 #[derive(Clone, Copy)]
@@ -105,6 +94,10 @@ impl Capture {
             Data::Memory { samples, .. } => samples.len(),
             Data::Disk(recording) => recording.len(),
         }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     pub fn is_indexed(&self) -> bool {
@@ -581,9 +574,7 @@ pub fn open_native(mut file: File, title: String, range: Range<u64>) -> std::io:
     let base = range.start;
     let size = range.end - base;
     let mut magic = [0; 8];
-    file.seek(std::io::SeekFrom::Start(base))?;
-    file.read_exact(&mut magic)?;
-    file.seek(std::io::SeekFrom::Start(base))?;
+    read_exact_at(&file, &mut magic, base)?;
     if magic == indexed::MAGIC {
         let (recording, rate, enabled_channels) = indexed::Recording::open(file, base, size)?;
         Ok(Capture {
@@ -595,6 +586,7 @@ pub fn open_native(mut file: File, title: String, range: Range<u64>) -> std::io:
             data: Data::Disk(Arc::new(recording)),
         })
     } else {
+        file.seek(std::io::SeekFrom::Start(base))?;
         read_native(file.take(size), title)
     }
 }
@@ -609,8 +601,8 @@ fn read_native(file: impl Read, title: String) -> std::io::Result<Capture> {
     if !matches!(
         header.magic,
         LEGACY_MAGIC | MASKED_MAGIC | MAGIC | TRIGGER_MAGIC
-    ) || !(1..=800_000_000).contains(&rate)
-        || !(1..=MAX_SAMPLES as u64).contains(&count)
+    ) || !NATIVE_SAMPLE_RATES.contains(&rate)
+        || !(1..=MAX_IN_MEMORY_SAMPLES as u64).contains(&count)
         || !(1..=16).contains(&channels)
     {
         return Err(Error::new(
@@ -783,7 +775,7 @@ fn read_sigrok(file: File, title: String) -> Result<Capture, String> {
     for (_, chunk) in chunks {
         read_samples(
             archive.by_name(&chunk).map_err(|e| e.to_string())?,
-            MAX_SAMPLES,
+            MAX_IN_MEMORY_SAMPLES,
             &mut samples,
         )
         .map_err(|e| e.to_string())?;
@@ -969,7 +961,7 @@ mod tests {
         assert_eq!(capture.mask(1), 0x2003);
         assert!(capture.bit(1, 13));
         let copy = folder.path().join("copy.silogic");
-        crate::library::save_capture(&capture, &copy).unwrap();
+        crate::write_atomic(&copy, |file| capture.save(file)).unwrap();
         let restored = open(&copy).unwrap();
         assert_eq!(restored.names, capture.names);
         assert_eq!(restored.enabled_channels, capture.enabled_channels);

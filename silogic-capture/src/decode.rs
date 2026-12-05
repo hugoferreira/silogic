@@ -2,11 +2,15 @@ pub mod csv;
 
 use crate::capture::{Capture, channel_enabled};
 use serde::{Deserialize, Serialize};
+use silogic_signal::distinct_enabled_channels;
 use std::ops::Range;
 
 const RESULT_LIMIT: usize = 100_000;
 const UART_FIRST_DATA_BIT: f64 = 1.5;
 const I2C_DATA_BITS: u8 = 8;
+
+/// Sentinel stored for unassigned decoder pins in saved sessions.
+pub const UNASSIGNED_PIN: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Protocol {
@@ -57,9 +61,8 @@ pub struct Decoder {
 impl Decoder {
     pub fn new(protocol: Protocol) -> Self {
         let pins = match protocol {
-            Protocol::Uart => [0, 16, 16, 16],
-            Protocol::I2c => [0, 1, 16, 16],
-            Protocol::Spi => [0, 1, 16, 16],
+            Protocol::Uart => [0, UNASSIGNED_PIN, UNASSIGNED_PIN, UNASSIGNED_PIN],
+            Protocol::I2c | Protocol::Spi => [0, 1, UNASSIGNED_PIN, UNASSIGNED_PIN],
         };
         Self {
             protocol,
@@ -82,7 +85,7 @@ impl Decoder {
             Protocol::I2c => format!("SDA {}  ·  SCL {}", pin(0), pin(1)),
             Protocol::Spi => {
                 let optional = |index| {
-                    if self.pins[index] < 16 {
+                    if self.pins[index] < UNASSIGNED_PIN {
                         pin(index)
                     } else {
                         "—".into()
@@ -113,16 +116,19 @@ impl Decoder {
             }
             Protocol::I2c => available(self.pins[1]) && self.pins[0] != self.pins[1],
             Protocol::Spi => {
-                let used: Vec<_> = self.pins.into_iter().filter(|&pin| pin != 16).collect();
+                let pins = self.pins.into_iter().filter(|&pin| pin != UNASSIGNED_PIN);
                 (available(self.pins[1]) || available(self.pins[2]))
                     && (1..=32).contains(&self.bits)
                     && self.spi_mode <= 3
-                    && used
-                        .iter()
-                        .enumerate()
-                        .all(|(i, &pin)| available(pin) && !used[..i].contains(&pin))
+                    && distinct_enabled_channels(channels, pins)
             }
         }
+    }
+
+    fn active_for(&self, channels: u16, protocol: Option<Protocol>) -> bool {
+        self.enabled
+            && protocol.is_none_or(|protocol| self.protocol == protocol)
+            && self.valid(channels)
     }
 }
 
@@ -231,10 +237,7 @@ pub fn visit(
         Scope::Search { protocol, text } => (*protocol, text.as_str()),
         _ => (None, ""),
     };
-    if !config.enabled
-        || !config.valid(capture.enabled_channels)
-        || protocol.is_some_and(|protocol| protocol != config.protocol)
-    {
+    if !config.active_for(capture.enabled_channels, protocol) {
         return;
     }
     let mut emit = |start, end, spi, describe: &dyn Fn() -> Description| {
@@ -420,7 +423,7 @@ fn spi(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> b
     } else {
         0
     };
-    let clock = slogic_usb::spi::Clock::new(clk, cs, d.spi_mode, d.alternate);
+    let clock = silogic_signal::spi::Clock::new(clk, cs, d.spi_mode, d.alternate);
     let (mut count, mut start, mut cursor) = (0, 0, 0);
     let mut data = [0u32; 2];
     let mut select_start = 0;
@@ -448,7 +451,7 @@ fn spi(c: &Capture, d: &Decoder, emit: &mut Emit<'_>, cancelled: &impl Fn() -> b
         }
         for ((word, pin), enabled) in data.iter_mut().zip(pins).zip(available) {
             if enabled {
-                *word = slogic_usb::spi::append_bit(*word, now & (1 << pin) != 0, count, d.lsb);
+                *word = silogic_signal::spi::append_bit(*word, now & (1 << pin) != 0, count, d.lsb);
             }
         }
         count += 1;
@@ -482,7 +485,7 @@ pub fn demo_decoders() -> Vec<Decoder> {
         ..Decoder::new(Protocol::Uart)
     };
     let i2c = Decoder {
-        pins: [1, 2, 16, 16],
+        pins: [1, 2, UNASSIGNED_PIN, UNASSIGNED_PIN],
         ..Decoder::new(Protocol::I2c)
     };
     let spi = Decoder {
@@ -495,6 +498,20 @@ pub fn demo_decoders() -> Vec<Decoder> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spi_accepts_unassigned_inputs_and_rejects_reused_or_invalid_pins() {
+        let mut decoder = Decoder::new(Protocol::Spi);
+        let enabled = 1 | (1 << 15);
+        decoder.pins = [0, UNASSIGNED_PIN, 15, UNASSIGNED_PIN];
+        assert!(decoder.valid(enabled));
+        decoder.pins[3] = 15;
+        assert!(!decoder.valid(enabled));
+        decoder.pins[3] = UNASSIGNED_PIN + 1;
+        assert!(!decoder.valid(enabled));
+        decoder.pins = [UNASSIGNED_PIN, UNASSIGNED_PIN, 15, UNASSIGNED_PIN];
+        assert!(!decoder.valid(enabled));
+    }
 
     #[test]
     fn packet_filter_preserves_case_insensitive_and_unicode_matches() {

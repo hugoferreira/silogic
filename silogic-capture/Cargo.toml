@@ -1,0 +1,20 @@
+[package]
+name = "silogic-capture"
+version = "0.1.0"
+edition.workspace = true
+description = "Headless logic-analyzer capture, search, decoding, and export"
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+crc32fast = "=1.5.5"
+csv = "1.4"
+serde.workspace = true
+silogic-signal.workspace = true
+tempfile.workspace = true
+zerocopy.workspace = true
+zip = { version = "=7.4.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zstd = { version = "=0.13.3", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", default-features = false, features = ["Win32_Storage_FileSystem"] }

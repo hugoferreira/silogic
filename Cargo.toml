@@ -1,18 +1,25 @@
 [package]
 name = "silogic"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
 description = "Desktop logic analyzer for the Sipeed SLogic16U3"
 license.workspace = true
 repository.workspace = true
 
 [workspace]
-members = ["controls", "slogic-usb"]
+members = ["controls", "silogic-capture", "silogic-signal", "slogic-usb"]
 resolver = "3"
 
 [workspace.package]
+edition = "2024"
 license = "MIT"
 repository = "https://github.com/hugoferreira/silogic"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+silogic-signal = { path = "silogic-signal" }
+tempfile = "3.27"
+zerocopy = { version = "0.8.63", features = ["derive", "std"] }
 
 [profile.release]
 opt-level = 3
@@ -23,6 +30,12 @@ strip = "symbols"
 
 [profile.dev.package.silogic]
 opt-level = 2
+
+[profile.dev.package.silogic-capture]
+opt-level = 2
+
+[profile.dev.package.silogic-signal]
+opt-level = 3
 
 [profile.dev.package.slogic-usb]
 opt-level = 3
@@ -49,22 +62,16 @@ opt-level = 2
 opt-level = 3
 
 [dependencies]
-crc32fast = "=1.5.5"
-csv = "1.4"
 slogic-usb = { path = "slogic-usb" }
+silogic-capture = { path = "silogic-capture" }
 silogic-controls = { path = "controls" }
 eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 egui_extras = { version = "=0.36.2", default-features = false }
 png = "0.18"
 rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
-serde = { version = "1.0", features = ["derive"] }
+serde.workspace = true
 serde_json = "1.0"
-tempfile = "3.27"
-zerocopy = { version = "0.8.63", features = ["derive", "std"] }
-zip = { version = "=7.4.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-zstd = { version = "=0.13.3", default-features = false }
+tempfile.workspace = true
+zerocopy.workspace = true
 
 winit = { version = "0.30.13", default-features = false }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", default-features = false, features = ["Win32_Storage_FileSystem"] }

@@ -9,8 +9,8 @@ reconstruction. It has no filesystem access and no UI; keep it that way.
 | [src/lib.rs](src/lib.rs) | Device discovery, `Config`, `Trigger`, `capture` and `stream` entry points, `Error` |
 | [src/protocol.rs](src/protocol.rs) | Register and AUX mailbox protocol behind the `RegisterIo` trait |
 | [src/stream.rs](src/stream.rs) | Transfer planning, sample decoding, software triggers with pre-trigger history |
-| [src/samples.rs](src/samples.rs) | Packed sample storage in wire order |
-| [src/spi.rs](src/spi.rs) | SPI clock-edge and word matching, shared with the app's decoder |
+| [silogic-signal samples](../silogic-signal/src/samples.rs) | Packed sample storage in wire order |
+| [src/spi.rs](src/spi.rs) | SPI trigger validation and word matching using the [shared SPI primitives](../silogic-signal/src/spi.rs) |
 | [src/diagnostics.rs](src/diagnostics.rs) | Optional read-only firmware diagnostics |
 
 Device behavior, register meanings, and their sources are in

@@ -1,4 +1,6 @@
-use slogic_usb::{SampleWidth, Samples};
+//! Indexed recording storage and its streaming writer.
+
+use silogic_signal::{SampleWidth, Samples};
 use std::{
     fs::File,
     io::{self, Seek, Write},
@@ -11,19 +13,20 @@ use zerocopy::{
     byteorder::little_endian::{U16, U32, U64},
 };
 
-use super::{BLOCK, SampleQuery, Summaries, Summary, channel_mask, combine};
+use super::{BLOCK, NATIVE_SAMPLE_RATES, SampleQuery, Summaries, Summary, channel_mask, combine};
+use crate::file::read_exact_at;
 
 mod space;
-pub(crate) use space::Space;
+pub use space::Space;
 
 pub(super) const MAGIC: [u8; 8] = *b"SILOGIC4";
-pub(crate) const CHUNK_BYTES: usize = 512 * 1024;
-pub(crate) const TILE: usize = 1024;
+pub const CHUNK_BYTES: usize = 512 * 1024;
+pub const TILE: usize = 1024;
 const CACHE_BLOCKS: usize = 12;
 const HEADER_BYTES: u64 = size_of::<RecordingHeader>() as u64;
 const COMPRESSED: u32 = 1 << 31;
 
-pub(crate) fn chunk_samples(width: SampleWidth) -> usize {
+pub fn chunk_samples(width: SampleWidth) -> usize {
     CHUNK_BYTES * 8 / width as usize
 }
 
@@ -67,7 +70,7 @@ const _: () = {
     assert!(size_of::<BlockEntry>() == 8);
 };
 
-pub(crate) struct Writer {
+pub struct Writer {
     file: tempfile::NamedTempFile,
     reserve: Option<File>,
     width: SampleWidth,
@@ -83,7 +86,7 @@ pub(crate) struct Writer {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct WriterUsage {
+pub struct WriterUsage {
     pub samples: usize,
     pub memory: usize,
     pub space: Space,
@@ -95,13 +98,20 @@ struct Checkpoint {
     samples: usize,
 }
 
+fn valid_recording_settings(width: SampleWidth, rate: u64, enabled: u16) -> bool {
+    NATIVE_SAMPLE_RATES.contains(&rate)
+        && enabled != 0
+        && enabled & !channel_mask(width as usize) == 0
+}
+
 impl Writer {
-    pub(crate) fn new(
-        folder: &Path,
-        width: SampleWidth,
-        rate: u64,
-        enabled: u16,
-    ) -> io::Result<Self> {
+    pub fn new(folder: &Path, width: SampleWidth, rate: u64, enabled: u16) -> io::Result<Self> {
+        if !valid_recording_settings(width, rate, enabled) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Recording needs a supported sample rate and enabled inputs within its sample width",
+            ));
+        }
         let mut file = tempfile::Builder::new()
             .prefix("recording-")
             .suffix(".silogic")
@@ -130,19 +140,19 @@ impl Writer {
         })
     }
 
-    pub(crate) fn inputs(&self) -> u16 {
+    pub fn inputs(&self) -> u16 {
         self.enabled
     }
 
-    #[cfg(test)]
-    pub(crate) fn push(&mut self, samples: &Samples) -> io::Result<()> {
+    pub fn push(&mut self, samples: &Samples) -> io::Result<()> {
         self.push_with_summaries(samples, |_, _| {})
     }
 
-    pub(crate) fn push_with_summaries(
+    /// Reports each tile's sample count and bitwise OR and AND masks.
+    pub fn push_with_summaries(
         &mut self,
         samples: &Samples,
-        mut visit: impl FnMut(usize, Summary),
+        mut visit: impl FnMut(usize, (u16, u16)),
     ) -> io::Result<()> {
         if self.finished_block
             || samples.is_empty()
@@ -218,7 +228,7 @@ impl Writer {
         Ok(())
     }
 
-    pub(crate) fn usage(&mut self) -> WriterUsage {
+    pub fn usage(&mut self) -> WriterUsage {
         let mut space = Space::inspect(self.file.as_file()).unwrap_or(Space {
             file_bytes: self.offset,
             allocated_bytes: None,
@@ -242,7 +252,7 @@ impl Writer {
         }
     }
 
-    pub(crate) fn finish(
+    pub fn finish(
         mut self,
         interrupted: bool,
         fault: Option<io::Error>,
@@ -315,11 +325,12 @@ struct Cache {
 }
 
 impl Recording {
-    pub(super) fn open(mut file: File, base: u64, file_len: u64) -> io::Result<(Self, u64, u16)> {
+    pub(super) fn open(file: File, base: u64, file_len: u64) -> io::Result<(Self, u64, u16)> {
         if file_len < HEADER_BYTES {
             return Err(invalid("Incomplete recording header"));
         }
-        let header = RecordingHeader::read_from_io(&mut file)?;
+        let mut header = RecordingHeader::new_zeroed();
+        read_exact_at(&file, header.as_mut_bytes(), base)?;
         let rate = header.rate.get();
         let count = usize::try_from(header.samples.get())
             .map_err(|_| invalid("Recording is too large for this platform"))?;
@@ -329,11 +340,9 @@ impl Recording {
             .ok_or_else(|| invalid("Invalid recording sample width"))?;
         if header.magic != MAGIC
             || header.interrupted & !1 != 0
-            || !(1..=800_000_000).contains(&rate)
+            || !valid_recording_settings(width, rate, enabled)
             || count == 0
             || !(HEADER_BYTES..file_len).contains(&index_offset)
-            || enabled == 0
-            || enabled & !channel_mask(width as usize) != 0
         {
             return Err(invalid("Invalid indexed capture header"));
         }
@@ -419,7 +428,7 @@ impl Recording {
         let expected = self.source.width.byte_len(count);
         let bytes = if entry.compressed {
             cache.encoded.resize(entry.size, 0);
-            read_at(
+            read_exact_at(
                 &self.source.file,
                 &mut cache.encoded,
                 self.source.base + entry.offset,
@@ -427,7 +436,7 @@ impl Recording {
             cache.decoder.decompress(&cache.encoded, expected)?
         } else {
             let mut bytes = vec![0; entry.size];
-            read_at(
+            read_exact_at(
                 &self.source.file,
                 &mut bytes,
                 self.source.base + entry.offset,
@@ -605,7 +614,7 @@ impl Recording {
         let mut offset = 0;
         while offset < self.source.file_len {
             let size = (self.source.file_len - offset).min(CHUNK_BYTES as u64) as usize;
-            read_at(
+            read_exact_at(
                 &self.source.file,
                 &mut buffer[..size],
                 self.source.base + offset,
@@ -642,7 +651,7 @@ fn read_index(
             return Err(invalid("Invalid index page offset"));
         }
         let mut header = PageHeader::new_zeroed();
-        read_at(file, header.as_mut_bytes(), base + index)?;
+        read_exact_at(file, header.as_mut_bytes(), base + index)?;
         let previous = header.previous_page.get();
         let first_data = header.first_data.get();
         let first_sample = usize::try_from(header.first_sample.get())
@@ -684,7 +693,7 @@ fn read_index(
             return Err(invalid("Invalid compressed index size"));
         }
         encoded.resize(page.size, 0);
-        read_at(file, &mut encoded, base + page.index + PAGE_HEADER)?;
+        read_exact_at(file, &mut encoded, base + page.index + PAGE_HEADER)?;
         entries.resize(entries_size, 0);
         let size = decoder.decompress_to_buffer(&encoded, &mut entries)?;
         if size != entries_size || crc32fast::hash(&entries) != page.crc {
@@ -735,29 +744,6 @@ fn read_index(
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-#[cfg(unix)]
-pub(crate) fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
-    use std::os::unix::fs::FileExt;
-    file.read_exact_at(buffer, offset)
-}
-
-#[cfg(windows)]
-pub(crate) fn read_at(file: &File, mut buffer: &mut [u8], mut offset: u64) -> io::Result<()> {
-    use std::os::windows::fs::FileExt;
-    while !buffer.is_empty() {
-        match file.seek_read(buffer, offset) {
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(read) => {
-                buffer = &mut buffer[read..];
-                offset += read as u64;
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

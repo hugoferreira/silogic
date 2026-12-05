@@ -1,6 +1,6 @@
-use super::{Device, Phase, Settings};
+use super::{CaptureError, Device, Phase, Settings};
 use crate::capture::{
-    self, Capture, CaptureError,
+    self, Capture,
     indexed::{CHUNK_BYTES, Space, Writer, WriterUsage, chunk_samples},
 };
 use slogic_usb::{Error, InputConfig, SampleSlice, SampleWidth, Samples};

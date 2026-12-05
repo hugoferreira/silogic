@@ -1,19 +1,21 @@
-# Capture model and file formats
+# Headless capture and analysis
 
-`Capture` in [../capture.rs](../capture.rs) is backed by `Data::Memory` (packed
+`Capture` in [src/capture.rs](src/capture.rs) is backed by `Data::Memory` (packed
 samples plus summaries) or `Data::Disk` (an indexed recording). Both carry an
 AND/OR summary hierarchy used for drawing and for skipping regions in search.
 
 | File | Contents |
 | --- | --- |
-| [../capture.rs](../capture.rs) | Model, native readers and writers, `.sr` import, demo capture |
-| [indexed.rs](indexed.rs) | `SILOGIC4` continuous recordings: 512 KiB blocks, index pages, checkpoints, 12-block cache |
-| [indexed/space.rs](indexed/space.rs) | Disk allocation reporting |
-| [timing.rs](timing.rs) | Edge, pattern, and pulse search; A–B statistics |
-| [vcd.rs](vcd.rs) | VCD export with progress and cancellation |
+| [src/capture.rs](src/capture.rs) | Model, native readers and writers, `.sr` import, demo capture |
+| [src/capture/indexed.rs](src/capture/indexed.rs) | `SILOGIC4` continuous recordings: 512 KiB blocks, index pages, checkpoints, 12-block cache |
+| [src/capture/indexed/space.rs](src/capture/indexed/space.rs) | Disk allocation reporting |
+| [src/capture/timing.rs](src/capture/timing.rs) | Edge, pattern, and pulse search; A–B statistics |
+| [src/capture/vcd.rs](src/capture/vcd.rs) | VCD export with progress and cancellation |
+| [src/decode.rs](src/decode.rs), [src/decode/csv.rs](src/decode/csv.rs) | UART, I²C, and SPI decoders and streaming packet CSV export |
+| [src/file.rs](src/file.rs) | Atomic file replacement and positional reads |
 
 Storage behavior and measurements are described in
-[../../MECHANICS.md](../../MECHANICS.md) under the save-format and "Continuous
+[../MECHANICS.md](../MECHANICS.md) under the save-format and "Continuous
 acquisition" sections.
 
 ## Formats
@@ -24,10 +26,13 @@ acquisition" sections.
 | `SILOGIC3` | Packed capture |
 | `SILOGIC4` | Indexed continuous recording |
 | `SILOGIC5` | Packed capture with a trigger position |
-| `SILOGICS`, `SILOSSN2` | Sessions, in [../session.rs](../session.rs) |
+| `SILOGICS`, `SILOSSN2` | Sessions, in [the desktop app](../src/session.rs) |
 
 ## Rules
 
+- Keep capture storage, analysis, and tests independent of the desktop and USB
+  crates. Use [silogic-signal](../silogic-signal/src/lib.rs) for packed samples
+  and shared SPI primitives.
 - **Saved files stay readable.** A layout change needs a new magic and must
   keep every earlier version opening.
 - **Headers are `zerocopy` little-endian structs** shared by readers and
@@ -43,9 +48,13 @@ acquisition" sections.
 
 ## Testing
 
+Run `cargo test --locked -p silogic-capture`. Profile packet CSV with
+`cargo test --locked -p silogic-capture profile_packet_csv -- --ignored --nocapture`.
+For indexed rendering and continuous replay profiles, see the [desktop guide](../src/AGENTS.md).
+
 - Reopen written files and compare samples, for all three sample widths and
   across block boundaries. Indexed tests are in
-  [indexed/tests.rs](indexed/tests.rs).
+  [src/capture/indexed/tests.rs](src/capture/indexed/tests.rs).
 - Cover legacy versions, corrupt payloads and indexes, and interrupted
   recordings.
 - For a refactor that must not change bytes, compare fixtures emitted before

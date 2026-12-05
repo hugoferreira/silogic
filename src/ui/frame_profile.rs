@@ -35,20 +35,24 @@ impl CountingAllocator {
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         Self::record(layout.size());
+        // SAFETY: The caller supplies the layout required by GlobalAlloc::alloc.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         Self::record(layout.size());
+        // SAFETY: The caller supplies the layout required by GlobalAlloc::alloc_zeroed.
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         Self::record(size);
+        // SAFETY: The caller supplies a live System allocation, its layout, and a valid new size.
         unsafe { System.realloc(ptr, layout, size) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: The caller supplies a live System allocation and the layout used to allocate it.
         unsafe { System.dealloc(ptr, layout) }
     }
 }

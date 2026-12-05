@@ -1,6 +1,4 @@
 mod acquisition;
-mod capture;
-mod decode;
 mod device;
 mod library;
 mod native;
@@ -9,6 +7,7 @@ mod ui;
 mod waveform;
 
 use eframe::egui;
+use silogic_capture::{capture, decode};
 use std::path::PathBuf;
 
 fn main() -> std::process::ExitCode {

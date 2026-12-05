@@ -1,5 +1,5 @@
 use super::{Decoder, Event, Protocol, Scope, visit};
-use crate::capture::{Capture, indexed::read_at};
+use crate::{capture::Capture, file::read_exact_at};
 use ::csv::Writer;
 use std::{
     cell::RefCell,
@@ -51,13 +51,7 @@ pub fn all(
     let active = decoders
         .iter()
         .enumerate()
-        .filter(|(_, decoder)| {
-            decoder.enabled
-                && decoder.valid(capture.enabled_channels)
-                && selection
-                    .protocol
-                    .is_none_or(|protocol| decoder.protocol == protocol)
-        })
+        .filter(|(_, decoder)| decoder.active_for(capture.enabled_channels, selection.protocol))
         .collect::<Vec<_>>();
     let scope = selection
         .range
@@ -164,7 +158,7 @@ impl Read for Window<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let count = (buf.len() as u64).min(self.range.end - self.range.start) as usize;
         if count != 0 {
-            read_at(self.file, &mut buf[..count], self.range.start)?;
+            read_exact_at(self.file, &mut buf[..count], self.range.start)?;
             self.range.start += count as u64;
         }
         Ok(count)
@@ -352,7 +346,7 @@ mod tests {
 
         let path = dir.path().join("packets.csv");
         std::fs::write(&path, b"existing export").unwrap();
-        let result = crate::library::write_atomic(&path, |file| {
+        let result = crate::write_atomic(&path, |file| {
             let error =
                 all(&capture, &decoders, &selection, dir.path(), file, &|| true).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::Interrupted);

@@ -13,6 +13,8 @@ use eframe::egui::{
 
 use silogic_controls::theme::{LINE as BORDER, MUTED, PANE_RADIUS, TEXT, WARNING};
 
+#[cfg(test)]
+mod indexed_profile;
 mod live;
 pub use live::LiveDrawing;
 

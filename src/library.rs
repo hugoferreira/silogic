@@ -1,5 +1,6 @@
 use crate::{capture::Capture, decode::Decoder, device::Settings};
 use serde::{Deserialize, Serialize};
+pub use silogic_capture::write_atomic;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -63,32 +64,15 @@ impl Library {
     pub fn save(&self, folder: &Path) -> Result<(), String> {
         use std::io::Write;
         fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-        let mut writer = tempfile::NamedTempFile::new_in(folder).map_err(|e| e.to_string())?;
-        serde_json::to_writer(&mut writer, self).map_err(|e| e.to_string())?;
-        writer.flush().map_err(|e| e.to_string())?;
-        writer
-            .persist(folder.join("library.json"))
-            .map_err(|e| e.to_string())?;
-        Ok(())
+        write_atomic(&folder.join("library.json"), |file| {
+            serde_json::to_writer(&mut *file, self).map_err(|e| e.to_string())?;
+            file.flush().map_err(|e| e.to_string())
+        })
     }
 }
 
 pub fn save_capture(capture: &Capture, file: &Path) -> Result<(), String> {
     write_atomic(file, |file| capture.save(file))
-}
-
-pub fn write_atomic(
-    file: &Path,
-    write: impl FnOnce(&mut fs::File) -> Result<(), String>,
-) -> Result<(), String> {
-    let parent = file
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    write(temp.as_file_mut())?;
-    temp.persist(file).map_err(|e| e.to_string())?;
-    Ok(())
 }
 
 pub fn archive(capture: &Capture, folder: &Path) -> Result<PathBuf, String> {
@@ -101,4 +85,24 @@ pub fn archive(capture: &Capture, folder: &Path) -> Result<PathBuf, String> {
     let path = folder.join(format!("{stamp}-{}.silogic", std::process::id()));
     save_capture(capture, &path)?;
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_settings_replaces_the_library_with_the_same_json_format() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("settings");
+        let mut library = Library::default();
+        library.save(&folder).unwrap();
+        library.settings.milliseconds = 12;
+        library.save(&folder).unwrap();
+
+        let bytes = fs::read(folder.join("library.json")).unwrap();
+        assert_eq!(bytes, serde_json::to_vec(&library).unwrap());
+        assert_eq!(Library::load(&folder).settings.milliseconds, 12);
+        assert_eq!(folder.read_dir().unwrap().count(), 1);
+    }
 }
