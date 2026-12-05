@@ -9,7 +9,7 @@
   <meta property="og:title" content="SiLogic · Desktop logic analyzer">
   <meta property="og:description" content="Capture and inspect digital signals with the SLogic16U3. Record from the command line, export raw waveforms, and open HDL and mixed-signal traces.">
   <meta property="og:url" content="https://hugosereno.com/silogic/">
-  <meta property="og:image" content="https://hugosereno.com/silogic/screenshots/activity-overview.webp">
+  <meta property="og:image" content="https://hugosereno.com/silogic/screenshots/activity-overview.webp?v=b66a1fb9c935">
   <meta property="og:image:alt" content="SiLogic with a per-input activity map, a time ruler, decoder annotations, and digital waveforms.">
   <title>SiLogic · Desktop logic analyzer for the SLogic16U3</title>
   <link rel="canonical" href="https://hugosereno.com/silogic/">
@@ -47,10 +47,10 @@
           <p class="hero-note">The built-in demo runs without hardware.</p>
         </div>
         <figure class="hero-figure">
-          <a class="screenshot" data-shot href="screenshots/activity-overview.webp" aria-label="Enlarge the activity overview screenshot">
-            <img src="screenshots/activity-overview.webp" width="1970" height="970" fetchpriority="high" alt="The demo waveform, with a per-input activity map and labeled UART, I²C, and SPI annotation lanes above the traces.">
+          <a class="screenshot" data-shot href="screenshots/activity-overview.webp?v=b66a1fb9c935" aria-label="Enlarge the activity overview screenshot">
+            <img src="screenshots/activity-overview.webp?v=b66a1fb9c935" width="1988" height="1072" fetchpriority="high" alt="The current bench demo with eight named inputs, a per-input activity map, and UART, I²C, and SPI annotations.">
           </a>
-          <figcaption>The activity map shows which inputs changed. Select a burst to move the waveform to that part of the capture.</figcaption>
+          <figcaption>The built-in demo pairs eight named inputs with decoded packets. Select a burst in the activity map to jump to that part of the capture.</figcaption>
         </figure>
       </div>
     </section>
@@ -87,11 +87,11 @@
           <p>Scroll or pinch to zoom and drag to pan. <strong>Scale → Latest samples</strong> shows individual edges in the most recent 1,024 samples. <strong>Fit preview</strong> brings back the rolling overview.</p>
           <p><strong>Freeze preview</strong> holds the waveform while acquisition continues. The <strong>Recording</strong> panel still reports samples written, pending writes, memory, and disk use.</p>
         </div>
-        <figure class="portrait">
-          <a class="screenshot" data-shot href="screenshots/recording-status.webp" aria-label="Enlarge the recording status screenshot">
-            <img src="screenshots/recording-status.webp" width="624" height="829" loading="lazy" decoding="async" alt="The Recording tab with disk recording active, recorded time, samples written, pending writes, the destination folder, and a frozen preview.">
+        <figure>
+          <a class="screenshot" data-shot href="screenshots/live-detail.webp" aria-label="Enlarge the live waveform detail screenshot">
+            <img src="screenshots/live-detail.webp" width="1988" height="888" loading="lazy" decoding="async" alt="Live preview showing exact recent samples and individually resolved SPI clock, MOSI, and MISO edges.">
           </a>
-          <figcaption>Continuous recording during a synthetic 16-input replay.</figcaption>
+          <figcaption>Latest samples resolves individual SPI edges in a synthetic recording. The ruler shows time since recording started.</figcaption>
         </figure>
       </article>
     </section>
@@ -141,21 +141,33 @@
     <section class="section shell" id="decode" aria-labelledby="decode-title">
       <div class="section-heading">
         <h2 id="decode-title">Decode transactions in context</h2>
-        <p>Map a decoder to your inputs. UART flags parity and framing errors, breaks, and truncated frames. I²C follows acknowledged 7- and 10-bit addresses, including repeated-start reads. SPI shows MOSI and MISO together and flags partial words.</p>
+        <p>UART flags parity and framing errors, breaks, and truncated frames. I²C follows acknowledged 7- and 10-bit addresses, including repeated-start reads. SPI shows MOSI and MISO together and flags partial words.</p>
       </div>
-      <div class="split protocol-layout">
+      <article class="split" aria-labelledby="decoder-inputs-title">
+        <div class="feature-copy">
+          <h3 id="decoder-inputs-title">Map the decoder to named inputs</h3>
+          <p>Open a decoder in <strong>Inspect</strong>. Each input choice shows its physical pin and capture label. For I²C, select separate inputs for <strong>Data (SDA)</strong> and <strong>Clock (SCL)</strong>. The decoder follows SCL and detects the address format automatically.</p>
+        </div>
+        <figure class="portrait">
+          <a class="screenshot" data-shot href="screenshots/i2c-decoder.webp" aria-label="Enlarge the I²C decoder input screenshot">
+            <img src="screenshots/i2c-decoder.webp" width="690" height="420" loading="lazy" decoding="async" alt="The Edit I²C decoder dialog maps Data (SDA) to D1 · I²C SDA and Clock (SCL) to D2 · I²C SCL, with Apply next to Cancel.">
+          </a>
+          <figcaption>The example maps SDA to D1 and SCL to D2 by their capture labels.</figcaption>
+        </figure>
+      </article>
+      <article class="feature split protocol-layout" aria-labelledby="packet-scope-title">
         <figure>
-          <a class="screenshot" data-shot href="screenshots/packet-scope.webp" aria-label="Enlarge the SPI packet table screenshot">
-            <img src="screenshots/packet-scope.webp" width="1120" height="387" loading="lazy" decoding="async" alt="SPI packet table with a fixed viewport scope, the selected MOSI 0x9F and MISO 0x00 word, and a shared chip-select assertion time.">
+          <a class="screenshot" data-shot href="screenshots/packet-scope.webp?v=f895e62fb789" aria-label="Enlarge the SPI packet table screenshot">
+            <img src="screenshots/packet-scope.webp?v=f895e62fb789" width="1988" height="354" loading="lazy" decoding="async" alt="SPI packet table with a fixed viewport scope, the selected MOSI 0x9F and MISO 0x00 word, and a shared chip-select assertion time.">
           </a>
           <figcaption>The selected SPI word sends <code>0x9F</code> and receives <code>0x00</code>. The chip-select time identifies the words in the same transaction.</figcaption>
         </figure>
         <div class="feature-copy">
-          <h3>Choose the scope before you export</h3>
+          <h3 id="packet-scope-title">Choose the scope before you export</h3>
           <p><strong>Scope</strong> can decode the visible time, use the A–B interval, or search the full recording. A viewport result keeps the time range it was decoded from when you pan.</p>
           <p>Selecting a packet highlights its waveform interval. Use <strong>Export CSV</strong> for the displayed rows or all matches, including results beyond the table’s display limit.</p>
         </div>
-      </div>
+      </article>
       <article class="demo" id="example" aria-labelledby="example-title">
         <div>
           <h3 id="example-title">Try the built-in demo</h3>
