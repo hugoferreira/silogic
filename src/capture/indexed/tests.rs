@@ -275,6 +275,7 @@ fn profile_large_recording() {
                         selected: None,
                         longest_event: 0,
                         visible_protocols: &[],
+                        alignment: None,
                     },
                 );
             },

@@ -58,6 +58,7 @@ enum Message {
     PacketsExported(Result<String, String>),
     WaveResult(wave_tools::Completed),
     Compared(Result<Box<analysis::Comparison>, String>),
+    ReferenceDecoded(Arc<AtomicBool>, Result<Vec<Event>, String>),
 }
 
 pub struct App {
@@ -206,16 +207,7 @@ impl App {
     }
 
     fn index_events(&mut self) {
-        self.longest_event = self
-            .events
-            .iter()
-            .map(|e| e.end - e.start)
-            .max()
-            .unwrap_or(0);
-        self.visible_protocols = Protocol::ALL
-            .into_iter()
-            .filter(|p| self.events.iter().any(|event| event.protocol == *p))
-            .collect();
+        (self.longest_event, self.visible_protocols) = index_annotations(&self.events);
     }
 
     fn filter_events(&mut self) {
@@ -320,11 +312,13 @@ impl App {
                     match result {
                         Ok(reference) => {
                             self.comparison = Some(reference);
+                            self.prepare_comparison(ctx);
                             self.report("Reference capture opened", false);
                         }
                         Err(error) => self.report(error, true),
                     }
                 }
+                Message::ReferenceDecoded(job, result) => self.finish_reference_decode(job, result),
             }
         }
     }
@@ -745,6 +739,11 @@ impl App {
     }
 
     fn inspect(&mut self, ui: &mut Ui, ctx: &Context) {
+        if self.comparison.is_some() {
+            heading(ui, "Primary capture");
+            ui.label(RichText::new("Settings here apply to the primary view.").color(MUTED));
+            ui.add_space(6.0);
+        }
         if ui.add(Command::new("Analysis layout…")).clicked() {
             self.layout_open = true;
         }
@@ -1255,7 +1254,8 @@ impl App {
                     child(ui, inner, "waveform tools", |ui| self.waveform_toolbar(ui));
                 let mut canvas =
                     egui::Rect::from_min_max(egui::pos2(inner.left(), tools_bottom), inner.max);
-                if self.comparison.is_some() && !live {
+                let alignment = if live { None } else { self.comparison_rows() };
+                if let Some(alignment) = &alignment {
                     let mut reference = canvas;
                     if canvas.width() >= 850.0 {
                         let middle = canvas.center().x;
@@ -1267,8 +1267,12 @@ impl App {
                         reference.min.y = middle + gap / 2.0;
                     }
                     child(ui, reference, "reference waveform", |ui| {
-                        self.draw_comparison(ui, reference)
+                        self.draw_comparison(ui, reference, alignment)
                     });
+                    let top = child(ui, canvas, "primary comparison header", |ui| {
+                        self.primary_comparison_header(ui)
+                    });
+                    canvas.min.y = top;
                 }
                 child(ui, canvas, "wave", |ui| {
                     if live {
@@ -1281,6 +1285,7 @@ impl App {
                     }
                     self.nav.measurement_pin = (self.sidebar_open && self.panel == Panel::Measure)
                         .then(|| self.measurement_pin());
+                    let before = (self.nav.view, self.nav.row_offset);
                     if let Some(index) = waveform::draw(
                         ui,
                         canvas,
@@ -1291,10 +1296,14 @@ impl App {
                             selected: self.selected,
                             longest_event: self.longest_event,
                             visible_protocols: &self.visible_protocols,
+                            alignment: alignment.as_ref(),
                         },
                     ) {
                         self.selected = Some(index);
                         self.nav.reveal_packet = true;
+                    }
+                    if alignment.is_some() && before != (self.nav.view, self.nav.row_offset) {
+                        ui.ctx().request_repaint();
                     }
                 });
                 ui.painter().rect_stroke(
@@ -1339,6 +1348,27 @@ impl App {
             ctx.request_repaint();
         }
     }
+}
+
+fn index_annotations(events: &[Event]) -> (usize, Vec<Protocol>) {
+    let mut longest = 0;
+    let mut observed = [false; Protocol::ALL.len()];
+    for event in events {
+        longest = longest.max(event.end - event.start);
+        let index = Protocol::ALL
+            .iter()
+            .position(|&item| item == event.protocol)
+            .unwrap();
+        observed[index] = true;
+    }
+    (
+        longest,
+        Protocol::ALL
+            .into_iter()
+            .zip(observed)
+            .filter_map(|(item, visible)| visible.then_some(item))
+            .collect(),
+    )
 }
 
 impl eframe::App for App {

@@ -114,6 +114,8 @@ This roadmap records the visual audit of the seven screenshots published in `26f
 
 **Acceptance checks.** Compare the demo and delayed reference at different sample rates. Keep each capture’s title, sample rate, timeline origin, and Inspector scope identifiable with linking both on and off. Verify corresponding channel positions, visible bookmark labels, and stable bus values around dense bursts. Check that saved sessions reopen with the expected comparison state.
 
+**Implemented.** Both panes show the capture title, sample rate, and time origin. The reference shows the view-start difference and labels its link control for pan and zoom. Physical inputs share a row order, with explicit gaps for uncaptured pins. Bookmarks have a ruler lane and dense bus transitions use activity shading between readable values. Reference annotations use saved decoders or compatible primary mappings and are decoded in the background. Opening a comparison initially hides the packet table to give the waveforms room. A native render reopened the linked 12 and 6 MS/s session, and tests cover unequal rates, trigger-relative origins, sparse pins, and saved-session restoration.
+
 ## 8. Clarify USB and firmware diagnostics
 
 [Device information](screenshots/device-info.webp) · [Bench bring-up overview](silogic.png)

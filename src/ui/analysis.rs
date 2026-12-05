@@ -1,22 +1,31 @@
-use super::{App, Message, child};
+use super::{App, Message, child, index_annotations};
 use crate::{
     capture::{self, Capture, channel_indices},
+    decode::{self, Event, Protocol},
     library,
     session::{self, Bookmark, Bus, Radix, Reference, Session, Workspace},
-    waveform::{self, Annotations, Navigation},
+    waveform::{self, AlignedRows, Annotations, Navigation},
 };
 use eframe::egui::{self, Context, Rect, RichText, ScrollArea, TextEdit, Ui, vec2};
 use silogic_controls::{
-    Appearance, Command, Icon, Property, SettingsWindow, Toolbar, heading, settings_group,
-    settings_window, theme::MUTED, trailing,
+    Appearance, Command, Icon, Property, SettingsWindow, heading, settings_group, settings_window,
+    theme::{MUTED, SURFACE},
+    trailing,
 };
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 pub(super) struct Comparison {
     capture: Arc<Capture>,
     nav: Navigation,
     linked: bool,
     decoders: Vec<crate::decode::Decoder>,
+    events: Vec<Event>,
+    protocols: Vec<Protocol>,
+    longest_event: usize,
+    decode_job: Option<Arc<AtomicBool>>,
 }
 
 impl From<Reference> for Comparison {
@@ -28,6 +37,18 @@ impl From<Reference> for Comparison {
             nav,
             linked: reference.linked,
             decoders,
+            events: Vec::new(),
+            protocols: Vec::new(),
+            longest_event: 0,
+            decode_job: None,
+        }
+    }
+}
+
+impl Drop for Comparison {
+    fn drop(&mut self) {
+        if let Some(job) = &self.decode_job {
+            job.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -88,40 +109,101 @@ impl App {
                     capture,
                     linked: false,
                     decoders: Vec::new(),
+                    events: Vec::new(),
+                    protocols: Vec::new(),
+                    longest_event: 0,
+                    decode_job: None,
                 })
             };
             Message::Compared(result.map(Box::new))
         });
     }
 
-    pub(super) fn draw_comparison(&mut self, ui: &mut Ui, bounds: Rect) {
+    pub(super) fn prepare_comparison(&mut self, ctx: &Context) {
         let Some(reference) = &mut self.comparison else {
             return;
         };
-        let mut close = false;
-        let bar = Toolbar::Panel
-            .show(ui, |ui| {
-                heading(ui, "Reference");
-                ui.add(egui::Label::new(&reference.capture.title).truncate());
-                trailing(ui, |ui| {
-                    close = ui
-                        .add(Command::icon_only("Close comparison", Icon::Close))
-                        .clicked();
-                    if ui
-                        .add(
-                            Command::new("Link time")
-                                .selected(reference.linked)
-                                .tooltip("Pan and zoom both captures on the same time axis"),
-                        )
-                        .clicked()
-                    {
-                        reference.linked = !reference.linked;
-                    }
+        self.packet_list = false;
+        if reference.decoders.is_empty() {
+            reference.decoders = self
+                .decoders
+                .iter()
+                .filter(|decoder| decoder.valid(reference.capture.enabled_channels))
+                .cloned()
+                .collect();
+        }
+        if !reference.decoders.iter().any(|decoder| decoder.enabled) {
+            return;
+        }
+        let capture = reference.capture.clone();
+        let decoders = reference.decoders.clone();
+        let job = Arc::new(AtomicBool::new(false));
+        reference.decode_job = Some(job.clone());
+        self.worker(ctx, move || {
+            let result = capture
+                .background_reader()
+                .map_err(|error| error.to_string())
+                .and_then(|capture| {
+                    let (events, _) =
+                        decode::run_cancellable(&capture, &decoders, &decode::Scope::Full, || {
+                            job.load(Ordering::Relaxed)
+                        });
+                    capture.read_error().map_or(Ok(events), Err)
                 });
-            })
-            .response
-            .rect;
-        let canvas = Rect::from_min_max(egui::pos2(bounds.left(), bar.bottom()), bounds.max);
+            Message::ReferenceDecoded(job, result)
+        });
+    }
+
+    pub(super) fn finish_reference_decode(
+        &mut self,
+        job: Arc<AtomicBool>,
+        result: Result<Vec<Event>, String>,
+    ) {
+        let Some(reference) = &mut self.comparison else {
+            return;
+        };
+        if !reference
+            .decode_job
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, &job))
+        {
+            return;
+        }
+        reference.decode_job = None;
+        match result {
+            Ok(events) => {
+                (reference.longest_event, reference.protocols) = index_annotations(&events);
+                reference.events = events;
+            }
+            Err(error) => self.report(format!("Could not decode reference capture. {error}"), true),
+        }
+    }
+
+    pub(super) fn comparison_rows(&self) -> Option<AlignedRows> {
+        let reference = self.comparison.as_ref()?;
+        Some(AlignedRows::new(
+            (
+                &self.capture,
+                &self.nav.layout,
+                self.visible_protocols.len(),
+            ),
+            (
+                &reference.capture,
+                &reference.nav.layout,
+                reference.protocols.len(),
+            ),
+        ))
+    }
+
+    pub(super) fn primary_comparison_header(&self, ui: &mut Ui) -> f32 {
+        comparison_header(ui, "Primary", &self.capture, &self.nav, 0.0, None, |_| ());
+        ui.cursor().top()
+    }
+
+    pub(super) fn draw_comparison(&mut self, ui: &mut Ui, bounds: Rect, alignment: &AlignedRows) {
+        let Some(reference) = &mut self.comparison else {
+            return;
+        };
         reference.nav.tick(ui.input(|input| input.time));
         if reference.linked {
             reference.nav.synchronize(self.nav.align_view(
@@ -130,7 +212,50 @@ impl App {
                 &reference.capture,
             ));
         }
+        let start = |nav: &Navigation, capture: &Capture| {
+            (nav.view.first - nav.time_origin(capture) as f64) / capture.rate as f64
+        };
+        let delta = start(&reference.nav, &reference.capture) - start(&self.nav, &self.capture);
+        let mut close = false;
+        let mut linked = reference.linked;
+        comparison_header(
+            ui,
+            "Reference",
+            &reference.capture,
+            &reference.nav,
+            179.0,
+            Some(delta),
+            |ui| {
+                close = ui
+                    .add(Command::icon_only(
+                        "Close reference comparison",
+                        Icon::Close,
+                    ))
+                    .clicked();
+                if ui
+                    .add(
+                        Command::new("Link pan & zoom").selected(linked).tooltip(
+                            "Synchronize pan and zoom using the time zero of each capture",
+                        ),
+                    )
+                    .clicked()
+                {
+                    linked = !linked;
+                }
+            },
+        );
+        if linked && !reference.linked {
+            reference.nav.synchronize(self.nav.align_view(
+                &self.capture,
+                &reference.nav,
+                &reference.capture,
+            ));
+        }
+        reference.linked = linked;
+        let canvas = Rect::from_min_max(egui::pos2(bounds.left(), ui.cursor().top()), bounds.max);
         let before = reference.nav.view;
+        let rows_before = self.nav.row_offset;
+        reference.nav.row_offset = rows_before;
         child(ui, canvas, "reference trace", |ui| {
             waveform::draw(
                 ui,
@@ -138,10 +263,11 @@ impl App {
                 &reference.capture,
                 &mut reference.nav,
                 Annotations {
-                    events: &[],
+                    events: &reference.events,
                     selected: None,
-                    longest_event: 0,
-                    visible_protocols: &[],
+                    longest_event: reference.longest_event,
+                    visible_protocols: &reference.protocols,
+                    alignment: Some(alignment),
                 },
             );
         });
@@ -151,6 +277,9 @@ impl App {
                 &self.nav,
                 &self.capture,
             ));
+        }
+        if reference.nav.row_offset != rows_before {
+            self.nav.row_offset = reference.nav.row_offset;
         }
         if close {
             self.comparison = None;
@@ -317,4 +446,44 @@ fn edit_bus(ui: &mut Ui, index: usize, bus: &mut Bus, enabled: u16) -> bool {
         });
     });
     remove
+}
+
+fn comparison_header(
+    ui: &mut Ui,
+    role: &str,
+    capture: &Capture,
+    nav: &Navigation,
+    reserved: f32,
+    delta: Option<f64>,
+    actions: impl FnOnce(&mut Ui),
+) {
+    egui::Frame::new()
+        .fill(SURFACE)
+        .inner_margin(egui::Margin::symmetric(9, 3))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                heading(ui, role);
+                let width = (ui.available_width() - reserved).max(28.0);
+                ui.add_sized(
+                    [width, 28.0],
+                    egui::Label::new(&capture.title)
+                        .halign(egui::Align::Min)
+                        .truncate(),
+                )
+                .on_hover_text(&capture.title);
+                trailing(ui, actions);
+            });
+            let zero = if nav.zero_at_trigger && capture.trigger_sample.is_some() {
+                "trigger"
+            } else {
+                "start"
+            };
+            let mut detail = format!("{} · 0 at {zero}", waveform::sample_rate(capture.rate));
+            if let Some(delta) = delta {
+                detail.push_str(&format!(" · View start Δ {}", waveform::duration(delta)));
+            }
+            ui.add(egui::Label::new(RichText::new(&detail).size(11.5).color(MUTED)).truncate())
+                .on_hover_text(detail);
+        });
 }

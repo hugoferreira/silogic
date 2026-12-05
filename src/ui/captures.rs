@@ -503,6 +503,7 @@ impl App {
                 .reference
                 .map(|reference| Box::new(Comparison::from(reference)));
             self.panel = Panel::Inspect;
+            self.prepare_comparison(ctx);
         }
         self.search.clear();
         self.filter = None;

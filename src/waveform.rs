@@ -91,7 +91,7 @@ pub struct Navigation {
     last_gesture: Option<f64>,
     total: usize,
     drag: Option<(f32, f64, bool)>,
-    row_offset: f32,
+    pub row_offset: f32,
     drawing: TraceDrawing,
     pub measuring: bool,
     pub measurement_pin: Option<usize>,
@@ -286,6 +286,39 @@ pub struct Annotations<'a> {
     pub selected: Option<usize>,
     pub longest_event: usize,
     pub visible_protocols: &'a [Protocol],
+    pub alignment: Option<&'a AlignedRows>,
+}
+
+pub struct AlignedRows {
+    pins: [u8; 16],
+    pin_count: usize,
+    protocol_count: usize,
+    bus_count: usize,
+    bookmarks: bool,
+}
+
+impl AlignedRows {
+    pub fn new(primary: (&Capture, &Layout, usize), reference: (&Capture, &Layout, usize)) -> Self {
+        let mut pins = [u8::MAX; 16];
+        let mut count = 0;
+        let mut included = 0_u16;
+        for (capture, layout, _) in [primary, reference] {
+            for pin in layout.pins(capture.enabled_channels) {
+                if included & (1 << pin) == 0 {
+                    included |= 1 << pin;
+                    pins[count] = pin as u8;
+                    count += 1;
+                }
+            }
+        }
+        Self {
+            pins,
+            pin_count: count,
+            protocol_count: primary.2.max(reference.2),
+            bus_count: primary.1.buses.len().max(reference.1.buses.len()),
+            bookmarks: !primary.1.bookmarks.is_empty() || !reference.1.bookmarks.is_empty(),
+        }
+    }
 }
 
 pub fn draw(
@@ -300,6 +333,7 @@ pub fn draw(
         selected,
         longest_event,
         visible_protocols,
+        alignment,
     } = annotations;
     let painter = ui.painter();
     let pixels_per_point = ui.pixels_per_point();
@@ -407,7 +441,9 @@ pub fn draw(
             overview_response.dragged().then_some(now),
         );
     }
-    let ruler = Rect::from_min_size(plot.min, vec2(plot.width(), 36.0));
+    let bookmarks = alignment.map_or(!nav.layout.bookmarks.is_empty(), |rows| rows.bookmarks);
+    let ruler_height = if bookmarks { 52.0 } else { 36.0 };
+    let ruler = Rect::from_min_size(plot.min, vec2(plot.width(), ruler_height));
     let trace = Rect::from_min_max(pos2(plot.left(), ruler.bottom()), plot.max);
     let response = ui.interact(trace, ui.id().with("trace"), Sense::click_and_drag());
     let hover_pos = response.hover_pos();
@@ -484,19 +520,33 @@ pub fn draw(
     let to_x = |sample| axis.x(sample);
     let to_sample = |x| axis.sample(x);
 
-    let band_height = if visible_protocols.is_empty() {
+    let protocol_count = if alignment.is_some() && outer.height() < 215.0 {
+        0
+    } else {
+        alignment.map_or(visible_protocols.len(), |rows| rows.protocol_count)
+    };
+    let band_height = if protocol_count == 0 {
         0.0
     } else {
-        19.0 * visible_protocols.len() as f32 + 4.0
+        19.0 * protocol_count as f32 + 4.0
     };
     let channel_top = trace.top() + band_height;
     let area_height = (trace.bottom() - channel_top).max(12.0);
     let mut pins = [u8::MAX; 16];
-    for (row, pin) in nav.layout.pins(capture.enabled_channels).enumerate() {
-        pins[row] = pin as u8;
-    }
-    let pin_count = capture.channel_count();
-    let row_count = pin_count + nav.layout.buses.len();
+    let pin_count = if let Some(alignment) = alignment {
+        for (row, &pin) in alignment.pins[..alignment.pin_count].iter().enumerate() {
+            if crate::capture::channel_enabled(capture.enabled_channels, usize::from(pin)) {
+                pins[row] = pin;
+            }
+        }
+        alignment.pin_count
+    } else {
+        for (row, pin) in nav.layout.pins(capture.enabled_channels).enumerate() {
+            pins[row] = pin as u8;
+        }
+        capture.channel_count()
+    };
+    let row_count = pin_count + alignment.map_or(nav.layout.buses.len(), |rows| rows.bus_count);
     let row_height = (area_height / row_count as f32).clamp(34.0, 67.0);
     let limit = (row_height * row_count as f32 - area_height).max(0.0);
     nav.row_offset = nav.row_offset.clamp(0.0, limit);
@@ -675,14 +725,26 @@ pub fn draw(
         pos2(plot.left() - 4.0, rows_rect.bottom()),
     ));
     for (row, &pin) in pins[..pin_count].iter().enumerate() {
-        let channel = usize::from(pin);
-        let name = input_name(capture, &nav.layout, channel);
         let y = channel_top + row as f32 * row_height - nav.row_offset;
         if y + row_height < channel_top || y > trace.bottom() {
             continue;
         }
-        let signal = channel_color(channel);
         let middle = y + row_height / 2.0;
+        if pin == u8::MAX {
+            if let Some(rows) = alignment {
+                labels.text(
+                    pos2(outer.left() + 25.0, middle),
+                    Align2::LEFT_CENTER,
+                    format!("D{} · absent", rows.pins[row]),
+                    FontId::proportional(11.5),
+                    MUTED,
+                );
+            }
+            continue;
+        }
+        let channel = usize::from(pin);
+        let name = input_name(capture, &nav.layout, channel);
+        let signal = channel_color(channel);
         let label = CHANNEL_LABELS[channel];
         labels.circle_filled(pos2(outer.left() + 15.0, middle), 3.1, signal);
         labels.text(
@@ -828,6 +890,7 @@ pub fn draw(
         let pin = (pos.y >= channel_top)
             .then(|| pins[..pin_count].get(row as usize).copied())
             .flatten()
+            .filter(|&pin| pin != u8::MAX)
             .map(usize::from);
         let radius = (6.0 * nav.view.span / f64::from(plot.width())).ceil() as usize;
         let nearest = pin.and_then(|pin| snap_edge(capture, sample, pin, radius));
@@ -854,21 +917,40 @@ pub fn draw(
             Stroke::new(1.5, PALETTE[1]),
         );
     }
+    let mut last_bookmark: Option<Rect> = None;
+    let ruler_response =
+        bookmarks.then(|| ui.interact(ruler, ui.id().with("bookmarks"), Sense::hover()));
     for mark in &nav.layout.bookmarks {
         if (nav.view.first..=nav.view.first + nav.view.span).contains(&(mark.sample as f64)) {
             let x = to_x(mark.sample as f64);
             grid.vline(
                 x,
-                ruler.bottom()..=trace.bottom(),
+                (ruler.top() + 44.0)..=trace.bottom(),
                 Stroke::new(1.0, PALETTE[4]),
             );
-            grid.text(
-                pos2(x + 3.0, ruler.bottom() + 16.0),
-                Align2::LEFT_TOP,
-                &mark.name,
-                FontId::proportional(11.0),
-                PALETTE[4],
-            );
+            let color = PALETTE[4];
+            let label = grid.layout_no_wrap(mark.name.clone(), FontId::proportional(11.0), color);
+            let size = vec2(label.size().x.min(plot.width() - 14.0) + 8.0, 15.0);
+            let left = (x + 3.0)
+                .min(plot.right() - size.x - 3.0)
+                .max(plot.left() + 3.0);
+            let tag = Rect::from_min_size(pos2(left, ruler.top() + 32.0), size);
+            if let Some(response) = &ruler_response
+                && response
+                    .hover_pos()
+                    .is_some_and(|pos| tag.contains(pos) || (pos.x - x).abs() < 4.0)
+            {
+                response.clone().on_hover_text(&mark.name);
+            }
+            if last_bookmark.is_none_or(|previous| !previous.intersects(tag)) {
+                grid.rect_filled(tag, 3, color.gamma_multiply(0.16));
+                grid.with_clip_rect(tag.shrink2(vec2(3.0, 0.0))).galley(
+                    tag.min + vec2(4.0, 0.0),
+                    label,
+                    color,
+                );
+                last_bookmark = Some(tag);
+            }
         }
     }
     if let Some(sample) = capture.trigger_sample
@@ -982,7 +1064,9 @@ fn paint_bus(painter: &Painter, capture: &Capture, bus: &Bus, axis: TimeAxis, la
         let left = axis.x(range.start as f64).max(axis.plot.left());
         let right = axis.x(range.end as f64).min(axis.plot.right());
         let bounds = Rect::from_min_max(pos2(left, y - 9.0), pos2(right, y + 9.0));
-        if let Some(value) = value {
+        if let Some(value) = value
+            && bounds.width() >= 7.0
+        {
             painter.rect_stroke(bounds, 2, Stroke::new(1.0, color), StrokeKind::Inside);
             if bounds.width() >= 24.0 {
                 let label = bus.value(value);
@@ -1001,7 +1085,7 @@ fn paint_bus(painter: &Painter, capture: &Capture, bus: &Bus, axis: TimeAxis, la
         }
     };
     let samples_per_point = axis.view.span / f64::from(axis.plot.width().max(1.0));
-    let budget = if samples_per_point > 128.0 {
+    let budget = if samples_per_point > 3.0 {
         0
     } else {
         (axis.plot.width() as usize / 3).clamp(8, 256)
@@ -1249,7 +1333,10 @@ impl TraceDrawing {
                 (axis.x(start as f64), width)
             });
 
-            for (row, &pin) in pins[..capture.channel_count()].iter().enumerate() {
+            for (row, &pin) in pins.iter().enumerate() {
+                if pin == u8::MAX {
+                    continue;
+                }
                 let channel = usize::from(pin);
                 let y = channel_top + row as f32 * row_height - row_offset;
                 if y + row_height < channel_top || y > axis.plot.bottom() {
@@ -1553,6 +1640,16 @@ pub fn rate(hz: u64) -> String {
         format!("{hz} Hz")
     }
 }
+
+pub fn sample_rate(samples_per_second: u64) -> String {
+    if samples_per_second >= 1_000_000 {
+        format!("{} MS/s", samples_per_second as f64 / 1e6)
+    } else if samples_per_second >= 1_000 {
+        format!("{} kS/s", samples_per_second as f64 / 1e3)
+    } else {
+        format!("{samples_per_second} S/s")
+    }
+}
 pub fn grouped(value: impl std::fmt::Display) -> String {
     let text = value.to_string();
     let mut out = String::new();
@@ -1618,6 +1715,8 @@ mod tests {
         };
         let mut output = ctx.run_ui(input, |ui| {
             let mut drawing = TraceDrawing::default();
+            let mut pins = [u8::MAX; 16];
+            pins[0] = 0;
             let mut layout = TraceLayout {
                 axis: TimeAxis {
                     view: View {
@@ -1631,7 +1730,7 @@ mod tests {
                 row_height: 40.0,
                 row_offset: 0.0,
                 pixels_per_point: 2.0,
-                pins: [0; 16],
+                pins,
             };
             drawing.bind(&capture);
             drawing.paint_traces(ui.painter(), &capture, layout);
@@ -1649,6 +1748,35 @@ mod tests {
             assert_ne!(drawing.traces.calc_bounds(), high_bounds);
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn comparison_rows_preserve_primary_order_and_add_reference_only_pins() {
+        let mut primary = Capture::new(
+            "Primary".into(),
+            12_000_000,
+            (0..8).map(|pin| format!("D{pin}")).collect(),
+            vec![0; 100],
+        );
+        let mut reference = Capture::new(
+            "Reference".into(),
+            6_000_000,
+            (0..8).map(|pin| format!("D{pin}")).collect(),
+            vec![0; 50],
+        );
+        primary.retain_channels(0b1101).unwrap();
+        reference.retain_channels(0b1100_1000).unwrap();
+        let primary_layout = Layout {
+            order: vec![3, 2, 0],
+            ..Default::default()
+        };
+        let reference_layout = Layout::default();
+        let rows = AlignedRows::new(
+            (&primary, &primary_layout, 2),
+            (&reference, &reference_layout, 1),
+        );
+        assert_eq!(&rows.pins[..rows.pin_count], &[3, 2, 0, 6, 7]);
+        assert_eq!(rows.protocol_count, 2);
     }
 
     #[test]
@@ -1825,6 +1953,7 @@ mod tests {
                         selected: None,
                         longest_event: 0,
                         visible_protocols: &[],
+                        alignment: None,
                     },
                 );
             },
@@ -1889,6 +2018,7 @@ mod tests {
                             selected: None,
                             longest_event: 0,
                             visible_protocols: &[],
+                            alignment: None,
                         },
                     );
                 },
