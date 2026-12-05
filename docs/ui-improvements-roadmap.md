@@ -34,6 +34,8 @@ This roadmap records the visual audit of the seven screenshots published in `26f
 
 **Acceptance checks.** Use the overview to find a specific burst and zoom from a full capture to visible edges. Across zoom levels, the user can distinguish summarized activity from actual levels, identify the radix of visible decoder values, and tell viewport span from capture duration and selected range. Check time labels at both edges of the plot and with 16 channels displayed.
 
+**Implemented.** The overview shows activity per input and names changing inputs on hover. The plot explains activity shading, labels its visible span, and keeps edge ticks inside the ruler. Decoder lanes identify hexadecimal values and show the complete event on hover. Fit, Find, and gesture help sit alongside the plot. Reviewed the native demo with the analyzer connected and tested endpoint ticks at a 545-point plot width. Decoded stationary and pan render times were 0.481 and 0.537 ms p95. Dense 16-input pan was 0.400 ms p95.
+
 ## 3. Make device setup and trigger conditions explicit
 
 [Bench bring-up overview](silogic.png) · [Pulse trigger](screenshots/pulse-trigger.webp)

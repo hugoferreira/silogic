@@ -24,6 +24,7 @@ const FINE_WHEEL_SCALE: f64 = 0.1;
 const VIEW_HISTORY_CAPACITY: usize = 100;
 const CROWDED_EDGE_GAP: f32 = 2.0;
 const CROWDED_EDGE_COUNT: usize = 4;
+const MAX_OVERVIEW_BINS: usize = 300;
 const GRAPH: Color32 = Color32::from_rgb(19, 19, 22);
 const LABEL_BG: Color32 = Color32::from_rgb(26, 26, 30);
 const CURSOR_BG: Color32 = Color32::from_rgb(37, 37, 41);
@@ -35,7 +36,7 @@ const CHANNEL_LABELS: [&str; 16] = [
     "D15",
 ];
 const CURSOR: Color32 = Color32::from_rgb(251, 192, 110);
-const PALETTE: [Color32; 8] = [
+const PALETTE: [Color32; 16] = [
     Color32::from_rgb(99, 224, 191),
     Color32::from_rgb(116, 203, 252),
     Color32::from_rgb(131, 175, 250),
@@ -44,6 +45,14 @@ const PALETTE: [Color32; 8] = [
     Color32::from_rgb(239, 192, 113),
     Color32::from_rgb(125, 218, 180),
     Color32::from_rgb(165, 188, 207),
+    Color32::from_rgb(131, 226, 208),
+    Color32::from_rgb(132, 167, 229),
+    Color32::from_rgb(185, 210, 255),
+    Color32::from_rgb(182, 150, 234),
+    Color32::from_rgb(237, 144, 168),
+    Color32::from_rgb(245, 162, 106),
+    Color32::from_rgb(178, 217, 119),
+    Color32::from_rgb(215, 204, 186),
 ];
 
 pub fn channel_color(pin: usize) -> Color32 {
@@ -300,10 +309,17 @@ pub fn draw(
         pos2(plot.right(), outer.top() + 42.0),
     );
     painter.text(
-        pos2(outer.left() + 15.0, overview.center().y),
+        pos2(outer.left() + 15.0, overview.center().y - 6.0),
         Align2::LEFT_CENTER,
-        "Overview",
+        "Capture activity",
         FontId::proportional(11.5),
+        TEXT,
+    );
+    painter.text(
+        pos2(outer.left() + 15.0, overview.center().y + 7.0),
+        Align2::LEFT_CENTER,
+        "Click or drag to pan",
+        FontId::proportional(10.5),
         MUTED,
     );
     let overview_response =
@@ -319,6 +335,24 @@ pub fn draw(
             "Trigger at {} · click to jump",
             duration(sample as f64 / capture.rate as f64)
         ));
+    } else if let Some(pos) = overview_response.hover_pos() {
+        let fraction = ((pos.x - overview.left()) / overview.width()).clamp(0.0, 1.0);
+        let bins = overview_bins(overview);
+        let bin = ((fraction * bins as f32) as usize).min(bins - 1);
+        let range = overview_samples(capture.len(), bin, bins);
+        overview_response.clone().on_hover_ui(|ui| {
+            let mask = capture.overview_activity(range.start, range.end);
+            ui.label(duration(nav.time_at(capture, range.start)));
+            if mask == 0 {
+                ui.label("No transitions in this slice");
+            } else {
+                let pins = crate::capture::channel_indices(mask)
+                    .map(|pin| CHANNEL_LABELS[pin])
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                ui.label(format!("Inputs with transitions · {pins}"));
+            }
+        });
     }
     let (now, mods, scroll, scale, pinch) = ui.input(|input| {
         let mut scroll = egui::Vec2::ZERO;
@@ -493,10 +527,17 @@ pub fn draw(
         LABEL_BG,
     );
     painter.text(
-        pos2(outer.left() + 15.0, ruler.center().y),
+        pos2(outer.left() + 15.0, ruler.center().y - 5.0),
         Align2::LEFT_CENTER,
-        "Channels",
+        "Digital inputs",
         FontId::proportional(11.5),
+        TEXT,
+    );
+    painter.text(
+        pos2(outer.left() + 15.0, ruler.center().y + 7.0),
+        Align2::LEFT_CENTER,
+        "Shading shows activity",
+        FontId::proportional(10.5),
         MUTED,
     );
     line(painter, outer.left(), plot.right(), ruler.bottom(), BORDER);
@@ -538,6 +579,7 @@ pub fn draw(
     let ticks = ((seconds / step).ceil() as usize + 2).min(60);
     let first_tick = (first_seconds / step).floor() * step;
     let grid = painter.with_clip_rect(plot);
+    let mut next_label_x = ruler.left();
     for i in 0..ticks {
         let stamp = first_tick + step * i as f64;
         let x = to_x(stamp * capture.rate as f64 + origin);
@@ -550,13 +592,17 @@ pub fn draw(
             (ruler.bottom() - 6.0)..=ruler.bottom(),
             Stroke::new(1.0, TICK),
         );
-        grid.text(
-            pos2(x + 4.0, ruler.center().y - 1.0),
-            Align2::LEFT_CENTER,
+        let label = grid.layout_no_wrap(
             timestamp(stamp, step, seconds),
-            FontId::monospace(10.5),
+            FontId::monospace(11.0),
             MUTED,
         );
+        let label_x = (x + 4.0).min(ruler.right() - label.size().x - 4.0);
+        if label_x >= next_label_x {
+            next_label_x = label_x + label.size().x + 8.0;
+            let y = ruler.center().y - 1.0 - label.size().y / 2.0;
+            grid.galley(pos2(label_x, y), label, MUTED);
+        }
     }
 
     let from = to_sample(plot.left());
@@ -577,6 +623,10 @@ pub fn draw(
             pins,
         },
     );
+    let labels = rows.with_clip_rect(Rect::from_min_max(
+        rows_rect.min,
+        pos2(plot.left() - 4.0, rows_rect.bottom()),
+    ));
     for (row, &pin) in pins[..pin_count].iter().enumerate() {
         let channel = usize::from(pin);
         let alias = &nav.layout.aliases[channel];
@@ -592,13 +642,13 @@ pub fn draw(
         let signal = channel_color(channel);
         let middle = y + row_height / 2.0;
         let label = CHANNEL_LABELS[channel];
-        rows.circle_filled(pos2(outer.left() + 15.0, middle), 3.1, signal);
-        rows.text(
+        labels.circle_filled(pos2(outer.left() + 15.0, middle), 3.1, signal);
+        labels.text(
             pos2(outer.left() + 25.0, middle),
             Align2::LEFT_CENTER,
             label,
             FontId::monospace(11.5),
-            MUTED,
+            TEXT,
         );
         if name != label {
             let display = if name.chars().count() > 12 {
@@ -606,7 +656,7 @@ pub fn draw(
             } else {
                 std::borrow::Cow::Borrowed(name.as_str())
             };
-            rows.text(
+            labels.text(
                 pos2(outer.left() + 52.0, middle),
                 Align2::LEFT_CENTER,
                 display,
@@ -648,7 +698,7 @@ pub fn draw(
             painter.text(
                 pos2(outer.left() + 15.0, y + 8.0),
                 Align2::LEFT_CENTER,
-                p.name(),
+                format!("{} · hex", p.name()),
                 FontId::monospace(10.5),
                 protocol_color(*p),
             );
@@ -657,6 +707,7 @@ pub fn draw(
             trace.min,
             pos2(trace.right(), channel_top),
         ));
+        let mut hovered = None;
         for index in (start..end).step_by(stride) {
             let event = &events[index];
             if event.end < from {
@@ -669,6 +720,9 @@ pub fn draw(
             let x = to_x(event.start as f64).max(plot.left());
             let x_end = to_x(event.end as f64).min(plot.right()).max(x + 2.0);
             let rect = Rect::from_min_max(pos2(x, y), pos2(x_end, y + 15.0));
+            if hover_pos.is_some_and(|pos| rect.contains(pos)) {
+                hovered = Some(event);
+            }
             let color = if event.warning {
                 CURSOR
             } else {
@@ -686,20 +740,21 @@ pub fn draw(
             } else {
                 color.gamma_multiply(0.23)
             };
-            bubbles.rect_filled(rect, 3, fill);
-            if rect.width() > 13.0 {
+            let fits = |text: &str| rect.width() > text.chars().count() as f32 * 5.5 + 3.0;
+            let text = if fits(&event.value) {
+                Some(event.value.as_str())
+            } else {
+                event.value.strip_prefix("0x").filter(|text| fits(text))
+            };
+            if text.is_some() || selected == Some(index) {
+                bubbles.rect_filled(rect, 3, fill);
                 bubbles.rect_stroke(
                     rect,
                     3,
                     Stroke::new(1.0, color.gamma_multiply(0.48)),
                     StrokeKind::Inside,
                 );
-                let text = if rect.width() < 28.0 {
-                    event.value.strip_prefix("0x").unwrap_or(&event.value)
-                } else {
-                    &event.value
-                };
-                if rect.width() > text.chars().count() as f32 * 5.3 {
+                if let Some(text) = text {
                     bubbles.text(
                         rect.center(),
                         Align2::CENTER_CENTER,
@@ -708,7 +763,18 @@ pub fn draw(
                         if selected == Some(index) { TEXT } else { color },
                     );
                 }
+            } else {
+                let compact = rect.shrink2(vec2(0.0, 5.0));
+                bubbles.rect_filled(compact, 1, color.gamma_multiply(0.68));
             }
+        }
+        if let Some(event) = hovered {
+            response.clone().on_hover_ui_at_pointer(|ui| {
+                ui.label(format!("{} · {}", event.protocol.name(), event.value));
+                if !event.detail.is_empty() {
+                    ui.label(&event.detail);
+                }
+            });
         }
     }
     if nav.measuring
@@ -1189,21 +1255,32 @@ impl TraceDrawing {
         if self.overview_layout != Some((rect, pixels_per_point)) {
             self.overview_layout = Some((rect, pixels_per_point));
             let mut batch = StrokeBatch::new(&mut self.overview, pixels_per_point);
-            let blocks = (rect.width() / 3.0).clamp(10.0, 300.0) as usize;
-            let total = capture.len() as u128;
+            let blocks = overview_bins(rect);
             let step = rect.width() / blocks as f32;
-            let color = PALETTE[0].gamma_multiply(0.63);
-            let center = rect.center().y;
-            for block in 0..blocks {
-                let start = (total * block as u128 / blocks as u128) as usize;
-                let end = ((total * (block + 1) as u128 / blocks as u128) as usize)
-                    .saturating_add(1)
-                    .min(capture.len());
-                let activity = capture.overview_activity(start, end);
-                if activity != 0 {
-                    let x = rect.left() + block as f32 * step;
-                    let half = 2.0 + activity.count_ones().min(12) as f32 * 0.95;
-                    batch.vertical(x, center - half, center + half, 1.5, color);
+            let row_height = (rect.height() - 6.0) / capture.channel_count().max(1) as f32;
+            let width = batch.painted_width((row_height * 0.64).min(4.0));
+            let mut activity = [0; MAX_OVERVIEW_BINS];
+            for (block, mask) in activity[..blocks].iter_mut().enumerate() {
+                let samples = overview_samples(capture.len(), block, blocks);
+                *mask = capture.overview_activity(samples.start, samples.end);
+            }
+            for (row, pin) in crate::capture::channel_indices(capture.enabled_channels).enumerate()
+            {
+                let y = rect.top() + 3.0 + (row as f32 + 0.5) * row_height;
+                let color = channel_color(pin).gamma_multiply(0.72);
+                let mut start = None;
+                for (block, mask) in activity[..blocks].iter().copied().chain([0]).enumerate() {
+                    if mask & (1 << pin) != 0 {
+                        start.get_or_insert(block);
+                    } else if let Some(first) = start.take() {
+                        batch.horizontal(
+                            rect.left() + first as f32 * step,
+                            rect.left() + block as f32 * step,
+                            y,
+                            width,
+                            color,
+                        );
+                    }
                 }
             }
         }
@@ -1300,7 +1377,7 @@ impl<'a> StrokeBatch<'a> {
                         pos2(edge.start, self.snap(bounds.top())),
                         pos2(edge.end, self.snap(bounds.bottom())),
                     ),
-                    color.gamma_multiply(0.36),
+                    color.gamma_multiply(0.24),
                 );
                 left = edge.end;
             } else {
@@ -1331,6 +1408,15 @@ impl<'a> StrokeBatch<'a> {
         });
         self.horizontal(left, bounds.right(), y, width, color);
     }
+}
+
+fn overview_bins(rect: Rect) -> usize {
+    (rect.width() / 3.0).clamp(10.0, MAX_OVERVIEW_BINS as f32) as usize
+}
+
+fn overview_samples(total: usize, bin: usize, bins: usize) -> Range<usize> {
+    let sample = |index| (total as u128 * index as u128 / bins as u128) as usize;
+    sample(bin)..sample(bin + 1).saturating_add(1).min(total)
 }
 
 fn paint_overview(
@@ -1663,6 +1749,46 @@ mod tests {
         capture.trigger_sample = Some(capture.len());
         assert_eq!(nav.time_at(&capture, 1999), -0.000001);
         assert_eq!(nav.time_at(&capture, capture.len()), 0.0);
+    }
+
+    #[test]
+    fn narrow_waveform_keeps_endpoint_ticks_inside_the_ruler() {
+        let ctx = egui::Context::default();
+        let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(545.0, 390.0));
+        let capture = crate::capture::demo();
+        let mut nav = Navigation::new(capture.len());
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(bounds),
+                ..Default::default()
+            },
+            |ui| {
+                draw(
+                    ui,
+                    bounds,
+                    &capture,
+                    &mut nav,
+                    Annotations {
+                        events: &[],
+                        selected: None,
+                        longest_event: 0,
+                        visible_protocols: &[],
+                    },
+                );
+            },
+        );
+        output.textures_delta.clear();
+        for label in ["0 ms", "4 ms"] {
+            assert!(
+                output.shapes.iter().any(|item| {
+                    matches!(&item.shape, egui::Shape::Text(text)
+                    if text.galley.text() == label
+                    && item.clip_rect.contains(text.pos)
+                    && item.clip_rect.contains(text.pos + text.galley.size()))
+                }),
+                "missing intact {label} ruler label"
+            );
+        }
     }
 
     #[test]

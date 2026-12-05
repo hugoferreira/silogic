@@ -581,7 +581,11 @@ impl App {
                     self.nav.zoom_center(0.5);
                 }
                 if ui
-                    .add(Command::icon_only("Fit entire capture", Icon::Fit))
+                    .add(
+                        Command::new("Fit")
+                            .icon(Icon::Fit)
+                            .tooltip("Fit entire capture"),
+                    )
                     .clicked()
                 {
                     self.nav.fit();
@@ -600,7 +604,11 @@ impl App {
                     self.nav.measuring = !self.nav.measuring;
                 }
                 if ui
-                    .add(Command::icon_only("Find and measure signals", Icon::Search))
+                    .add(
+                        Command::new("Find")
+                            .icon(Icon::Search)
+                            .tooltip("Open signal search and measurements"),
+                    )
                     .clicked()
                 {
                     self.wave_tools.open = !self.wave_tools.open;
@@ -624,11 +632,26 @@ impl App {
                         self.packet_list = !self.packet_list;
                     }
                     divider(ui);
-                    metric(
-                        ui,
-                        waveform::duration(self.nav.view.span / self.capture.rate as f64),
-                    );
-                    if ui.available_width() >= 108.0 {
+                    Command::new("?")
+                        .tooltip("Waveform navigation")
+                        .menu(ui, |ui| {
+                            heading(ui, "Waveform navigation");
+                            ui.label("Scroll or pinch to zoom");
+                            ui.label("Drag to pan");
+                            ui.label("Shift-drag to zoom into a range");
+                            ui.label("Choose Measure to place A and B");
+                            ui.label("Alt-scroll to scroll through inputs");
+                        });
+                    if ui.available_width() >= 103.0 {
+                        metric(
+                            ui,
+                            format!(
+                                "View {}",
+                                waveform::duration(self.nav.view.span / self.capture.rate as f64)
+                            ),
+                        );
+                    }
+                    if ui.available_width() >= 120.0 {
                         ui.add_space(8.0);
                         metric(
                             ui,
@@ -849,6 +872,11 @@ impl App {
             key_value(ui, "Recording", "Interrupted");
         }
         key_value(ui, "Sample rate", &waveform::rate(self.capture.rate));
+        key_value(
+            ui,
+            "Capture duration",
+            &waveform::duration(self.capture.len() as f64 / self.capture.rate as f64),
+        );
         key_value(ui, "Samples", &waveform::grouped(self.capture.len()));
         key_value(ui, "Channels", &format!("{}", self.capture.channel_count()));
         if let Some(sample) = self.capture.trigger_sample {
@@ -1146,17 +1174,6 @@ impl App {
                                 .truncate(),
                         )
                         .on_hover_text(status);
-                    }
-
-                    let hint = if ui.available_width() >= 365.0 {
-                        "Scroll to zoom   ·   Drag to pan   ·   Shift-drag for range"
-                    } else {
-                        "Scroll to zoom   ·   Drag to pan"
-                    };
-                    if ui.available_width() >= 175.0 {
-                        trailing(ui, |ui| {
-                            ui.label(RichText::new(hint).color(MUTED).size(11.5));
-                        });
                     }
                 });
             });
